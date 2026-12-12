@@ -1,0 +1,14 @@
+{
+  "name": "kiju-web-booth",
+  "version": "2.0.0",
+  "description": "Kiju PhotoBooth — Offline USB WebRTC Photo Booth",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "setup-adb": "node setup-adb.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "ws": "^8.17.1"
+  }
+}

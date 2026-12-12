@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kiju PhotoBooth</title>
+<link rel="stylesheet" href="/booth.css">
+</head>
+<body>
+<canvas id="fluidCanvas"></canvas>
+
+<div class="world-3d">
+  <!-- Aesthetic Luminous Splash Screen (triggers on Space before 3D flythrough) -->
+  <div id="splashScreen" class="splash-3d">
+    <div class="splash-ring"></div>
+    <div class="splash-wordmark">
+      <div class="splash-kiju">KIJU</div>
+      <div class="splash-sub">P H O T O B O O T H</div>
+    </div>
+    <div class="splash-pill">THE MOMENT, BEAUTIFULLY KEPT</div>
+  </div>
+
+  <div id="appShell" class="app">
+    <header class="topbar glass-panel">
+      <div class="wordmark-wrap">
+        <span class="brand-kiju">KIJU</span>
+        <div class="wordmark-sub">
+          <span class="title">PHOTOBOOTH</span>
+          <span class="tag">THE MOMENT, BEAUTIFULLY KEPT</span>
+        </div>
+      </div>
+      <div class="status-group">
+        <button id="sourceBtn" class="btn-ghost liquid-target" onclick="toggleCameraSource()"><span>Source: Phone USB (C)</span></button>
+        <div id="camPill" class="pill"><span class="dot"></span><span id="camStatus">Camera Offline</span></div>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="sidebar glass-panel">
+        <div>
+          <div class="side-title">Ready when you are.</div>
+          <div class="side-sub">Pick your shots, live filter, and strip style. Press Space to fly in.</div>
+
+          <div class="control-group">
+            <div class="control-label"><span>Photo Count</span><span class="kbd">3 / 4 / 5</span></div>
+            <div class="seg-row">
+              <button class="seg-btn liquid-target" data-shots="3" onclick="setShotCount(3)"><span>3</span></button>
+              <button class="seg-btn liquid-target active" data-shots="4" onclick="setShotCount(4)"><span>4</span></button>
+              <button class="seg-btn liquid-target" data-shots="5" onclick="setShotCount(5)"><span>5</span></button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label"><span>Live Filter</span><span class="kbd">&larr; / &rarr;</span></div>
+            <div id="filterBox" class="selector-box liquid-target" onclick="cycleFilter(1)">
+              <span id="filterName">Normal</span>
+              <span id="filterIdx" style="color:var(--lavender);font-size:12px;font-family:var(--font-mono);">1 / 18</span>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label"><span>Strip Template</span><span class="kbd">&uarr; / &darr;</span></div>
+            <div id="templateBox" class="selector-box liquid-target" onclick="cycleTemplate(1)">
+              <span id="templateName">Classic White Strip</span>
+              <span id="templateIdx" style="color:var(--lavender);font-size:12px;font-family:var(--font-mono);">1 / 8</span>
+            </div>
+            <canvas id="templatePreview" class="template-preview" aria-label="Strip layout preview"></canvas>
+          </div>
+        </div>
+
+        <div>
+          <div class="control-label"><span id="progressLabel">0 / 4 Photos</span><span class="kbd">M Mirror</span></div>
+          <div id="shotThumbs" class="shot-thumbs"></div>
+        </div>
+      </aside>
+
+      <section id="stageEl" class="stage glass-panel">
+        <video id="hiddenVideo" autoplay playsinline muted style="display:none;"></video>
+        <canvas id="previewCanvas" width="1280" height="720"></canvas>
+
+        <div id="emptyState" class="empty-state">
+          <h2>CONNECT YOUR CAMERA</h2>
+          <p>Open <strong>http://localhost:3000/camera</strong> on your USB-connected phone, or press <strong>C</strong> to test with your laptop webcam right now.</p>
+          <p id="emptyHint" class="empty-hint" aria-live="polite"></p>
+        </div>
+
+        <!-- Cinematic Per-Shot Decision Screen (Manual: waits for Retake or Keep & Continue) -->
+        <div id="shotDecisionOverlay" class="decision-overlay">
+          <div class="cinema-bar cinema-bar-top"></div>
+          <div class="cinema-bar cinema-bar-bottom"></div>
+
+          <div class="decision-content">
+            <div class="decision-meta">
+              <span id="decisionTag" class="decision-tag">SHOT 1 OF 4</span>
+              <span class="decision-prompt">KEEP THIS FRAME OR RETAKE?</span>
+            </div>
+
+            <div class="decision-frame">
+              <div class="decision-glow"></div>
+              <img id="decisionImg" alt="Captured Shot">
+            </div>
+
+            <div class="decision-actions">
+              <button id="retakeShotBtn" class="btn-decision btn-retake liquid-target" onclick="resolveShotDecision('retake')">
+                <span>Retake Shot</span>
+                <span class="kbd">R / Backspace</span>
+              </button>
+              <button id="keepShotBtn" class="btn-decision btn-keep liquid-target" onclick="resolveShotDecision('keep')">
+                <span id="keepShotLabel">Keep &amp; Continue</span>
+                <span class="kbd">Space / Enter</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div id="countdownOverlay" class="countdown-overlay">
+          <div id="countdownNum" class="countdown-num">5</div>
+          <div id="countdownSub" class="countdown-sub">LIVE PREVIEW — STRIKE A POSE</div>
+        </div>
+
+        <div id="flashOverlay" class="flash-overlay"></div>
+
+        <!-- Developing failed / timed out: never leave the user stuck on the loading screen -->
+        <div id="processErrorOverlay" class="process-error-overlay" role="alertdialog" aria-live="assertive">
+          <div class="process-error-card">
+            <span class="decision-tag">DEVELOPING INTERRUPTED</span>
+            <p id="processErrorMsg">Something went wrong while developing your strip.</p>
+            <div class="decision-actions">
+              <button class="btn-ghost liquid-target" onclick="resetSession()"><span>Start Over (R)</span></button>
+              <button id="processRetryBtn" class="btn-primary liquid-target" onclick="retryDevelop()"><span>Try Again (Space)</span></button>
+            </div>
+          </div>
+        </div>
+
+        <div id="reviewOverlay" class="review-overlay">
+          <div class="review-card">
+            <div class="review-template">
+              <button class="btn-ghost liquid-target" onclick="cycleTemplate(-1)" aria-label="Previous template"><span>&larr;</span></button>
+              <span id="reviewTemplateName">Classic White Strip</span>
+              <button class="btn-ghost liquid-target" onclick="cycleTemplate(1)" aria-label="Next template"><span>&rarr;</span></button>
+            </div>
+            <img id="stripPreview" alt="Photo Strip">
+            <span id="saveStatus">Saved to ./output/</span>
+          </div>
+          <div class="review-card">
+            <img id="gifPreview" alt="Animated GIF">
+            <span id="gifStatus">Animated GIF</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="bottombar glass-panel">
+      <div class="hints">
+        <span><span class="kbd">Space</span> Fly-In &amp; Keep</span>
+        <span><span class="kbd">R</span> Retake / Reset</span>
+        <span><span class="kbd">&larr; &rarr;</span> Filter</span>
+        <span><span class="kbd">&uarr; &darr;</span> Template</span>
+        <span><span class="kbd">3 4 5</span> Shots</span>
+      </div>
+      <div class="actions">
+        <button id="resetBtn" class="btn-ghost liquid-target" onclick="resetSession()"><span>Reset (R)</span></button>
+        <button id="startBtn" class="btn-primary liquid-target" onclick="startSession()"><span>Start Photo Session (Space)</span></button>
+      </div>
+    </footer>
+  </div>
+</div>
+
+<script src="/fluid.js"></script>
+<script src="/booth.js"></script>
+</body>
+</html>

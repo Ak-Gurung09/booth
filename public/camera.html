@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0B0816">
+<title>Kiju PhotoBooth — Phone Camera</title>
+<style>
+  :root {
+    --void: #0B0816;
+    --glass: rgba(19, 14, 38, 0.72);
+    --glass-border: rgba(196, 181, 253, 0.18);
+    --violet: #6C3CE9;
+    --lavender: #C4B5FD;
+    --lavender-white: #F5F3FF;
+    --muted: #A9A2C8;
+    --live: #34D399;
+    --warn: #FBBF24;
+    --bad: #F87171;
+    --font-ui: "Plus Jakarta Sans", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--void); color: var(--lavender-white); font-family: var(--font-ui); overflow: hidden; }
+  video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
+  .hud {
+    position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom));
+    display: flex; flex-direction: column; gap: 10px; padding: 14px 16px;
+    border-radius: 18px; background: var(--glass); border: 1px solid var(--glass-border);
+    backdrop-filter: blur(16px);
+  }
+  .brand { display: flex; align-items: baseline; gap: 10px; }
+  .brand b { font-size: 20px; font-weight: 900; letter-spacing: 0.08em; }
+  .brand span { font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.24em; color: var(--muted); }
+  .pill { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; box-shadow: 0 0 10px currentColor; }
+  .pill.live { color: var(--live); }
+  .pill.warn { color: var(--warn); }
+  .pill.bad { color: var(--bad); }
+  #hint { font-size: 12px; line-height: 1.5; color: var(--muted); }
+  #hint:empty { display: none; }
+  .row { display: flex; gap: 8px; }
+  button {
+    flex: 1; padding: 11px 12px; border-radius: 12px; font: 600 13px var(--font-ui);
+    border: 1px solid rgba(196, 181, 253, 0.45); color: #fff; cursor: pointer;
+    background: linear-gradient(135deg, var(--violet) 0%, #834DFF 100%);
+  }
+  button.ghost { background: rgba(25, 18, 52, 0.6); border-color: var(--glass-border); }
+</style>
+</head>
+<body>
+<video id="video" autoplay playsinline muted></video>
+
+<div class="hud">
+  <div class="brand"><b>KIJU</b><span>PHONE CAMERA</span></div>
+  <div id="pill" class="pill warn"><span class="dot"></span><span id="status">Starting camera…</span></div>
+  <div id="hint"></div>
+  <div class="row">
+    <button id="startBtn" style="display:none">Allow Camera</button>
+    <button id="flipBtn" class="ghost">Flip Camera</button>
+  </div>
+</div>
+
+<script>
+'use strict';
+// Kiju phone camera: streams this phone's camera to the booth monitor.
+// Primary path: WebRTC (signaled over /ws). Fallback when the booth asks for it
+// (e.g. USB-only link where WebRTC media can't get through): JPEG frames over the same WebSocket.
+
+const WS_RECONNECT_BASE_MS = 1000;
+const WS_RECONNECT_MAX_MS = 8000;
+const FRAME_MAX_WIDTH = 1280;
+const FRAME_JPEG_QUALITY = 0.75;
+const FRAME_MAX_BUFFERED_BYTES = 1.5 * 1024 * 1024; // back-pressure: skip frames if the link is busy
+
+const video = document.getElementById('video');
+const pill = document.getElementById('pill');
+const statusEl = document.getElementById('status');
+const hintEl = document.getElementById('hint');
+const startBtn = document.getElementById('startBtn');
+const flipBtn = document.getElementById('flipBtn');
+
+let ws = null;
+let wsAttempts = 0;
+let wsReconnectTimer = null;
+let pc = null;
+let stream = null;
+let facingMode = 'user';
+let boothOnline = false;
+let frameTimer = null;
+let frameBusy = false;
+let pendingOfferRequest = false;
+let pausedByReplace = false;   // another camera tab took over; don't auto-reconnect
+let wakeLock = null;
+const frameCanvas = document.createElement('canvas');
+const frameCtx = frameCanvas.getContext('2d');
+
+function setStatus(text, kind, hint) {
+  statusEl.textContent = text;
+  pill.className = 'pill ' + (kind || '');
+  hintEl.textContent = hint || '';
+}
+
+// Connection status never hides a camera problem: that's the one the user must act on.
+let cameraError = false;
+function setLinkStatus(text, kind, hint) {
+  if (!cameraError) setStatus(text, kind, hint);
+}
+
+function wsSend(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+}
+
+// ---------- Camera ----------
+async function startCamera() {
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    cameraError = true;
+    setStatus('Camera blocked', 'bad',
+      `Open this page as http://localhost:${location.port || 80}/camera over the USB cable (the booth launcher sets that up). Other addresses are blocked by the phone browser.`);
+    return false;
+  }
+  try {
+    const next = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    });
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = next;
+    cameraError = false;
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+    startBtn.style.display = 'none';
+    if (frameTimer) setStatus('Connected to booth', 'live');
+    stream.getVideoTracks().forEach(t => { t.onended = () => { cameraError = true; setStatus('Camera stopped', 'bad', 'Tap "Allow Camera" to restart it.'); startBtn.style.display = ''; }; });
+    requestWakeLock();
+    return true;
+  } catch (err) {
+    cameraError = true;
+    startBtn.style.display = '';
+    const denied = err && (err.name === 'NotAllowedError' || err.name === 'SecurityError');
+    setStatus(denied ? 'Camera permission needed' : 'Camera unavailable', 'bad',
+      denied ? 'Tap "Allow Camera", then allow camera access when asked.' : 'Close other apps using the camera, then tap "Allow Camera".');
+    return false;
+  }
+}
+
+async function requestWakeLock() {
+  try {
+    if ('wakeLock' in navigator && !wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    }
+  } catch {}
+}
+
+// ---------- WebRTC ----------
+function closePeer() {
+  if (pc) {
+    pc.onicecandidate = pc.onconnectionstatechange = null;
+    try { pc.close(); } catch {}
+    pc = null;
+  }
+}
+
+async function sendOffer() {
+  if (!stream) { pendingOfferRequest = true; return; }
+  pendingOfferRequest = false;
+  closePeer();
+  const peer = new RTCPeerConnection({ iceServers: [] });
+  pc = peer;
+  stream.getTracks().forEach(t => peer.addTrack(t, stream));
+  peer.onicecandidate = (e) => { if (e.candidate) wsSend({ type: 'ice', candidate: e.candidate }); };
+  peer.onconnectionstatechange = () => {
+    if (pc !== peer) return;
+    if (peer.connectionState === 'connected') setLinkStatus('Connected to booth', 'live');
+  };
+  try {
+    const offer = await peer.createOffer();
+    await peer.setLocalDescription(offer);
+    wsSend({ type: 'offer', sdp: peer.localDescription });
+    setLinkStatus('Connecting to booth…', 'warn');
+  } catch (err) {
+    console.error('Offer failed', err);
+    setLinkStatus('Connection failed', 'bad', 'Retrying automatically…');
+  }
+}
+
+// ---------- JPEG-over-WebSocket fallback ----------
+function startFrames(fps) {
+  stopFrames();
+  closePeer();
+  pendingOfferRequest = false; // booth switched to the frame stream; no WebRTC offer needed
+  const interval = Math.max(40, Math.round(1000 / (fps || 12)));
+  frameTimer = setInterval(sendFrame, interval); // sends nothing until the camera is running
+  if (stream) setStatus('Connected to booth', 'live');
+}
+
+function stopFrames() {
+  if (frameTimer) clearInterval(frameTimer);
+  frameTimer = null;
+  frameBusy = false;
+}
+
+function sendFrame() {
+  if (frameBusy || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (ws.bufferedAmount > FRAME_MAX_BUFFERED_BYTES) return;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw || !vh) return;
+  const scale = Math.min(1, FRAME_MAX_WIDTH / vw);
+  frameCanvas.width = Math.round(vw * scale);
+  frameCanvas.height = Math.round(vh * scale);
+  frameCtx.drawImage(video, 0, 0, frameCanvas.width, frameCanvas.height);
+  frameBusy = true;
+  frameCanvas.toBlob((blob) => {
+    frameBusy = false;
+    if (blob && ws && ws.readyState === WebSocket.OPEN) ws.send(blob);
+  }, 'image/jpeg', FRAME_JPEG_QUALITY);
+}
+
+// ---------- Signaling socket ----------
+function connectWS() {
+  clearTimeout(wsReconnectTimer);
+  if (ws) { ws.onopen = ws.onclose = ws.onmessage = ws.onerror = null; try { ws.close(); } catch {} }
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const sock = new WebSocket(`${proto}//${location.host}/ws`);
+  ws = sock;
+
+  sock.onopen = () => {
+    wsAttempts = 0;
+    sock.send(JSON.stringify({ type: 'register', role: 'camera' }));
+    if (!boothOnline) setLinkStatus('Waiting for booth…', 'warn', `Open the booth screen on the PC (http://localhost:${location.port || 80}/booth).`);
+  };
+
+  sock.onmessage = (ev) => {
+    if (typeof ev.data !== 'string') return;
+    let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+    if (msg.type === 'booth-online') {
+      boothOnline = true;
+      setLinkStatus('Booth found — connecting…', 'warn');
+    } else if (msg.type === 'booth-offline') {
+      boothOnline = false;
+      stopFrames(); closePeer();
+      setLinkStatus('Waiting for booth…', 'warn', 'The booth screen was closed or refreshed. It will reconnect on its own.');
+    } else if (msg.type === 'request-offer') {
+      boothOnline = true;
+      stopFrames();
+      sendOffer();
+    } else if (msg.type === 'answer' && pc && msg.sdp) {
+      pc.setRemoteDescription(msg.sdp).catch(err => console.error('Answer failed', err));
+    } else if (msg.type === 'ice' && pc && msg.candidate) {
+      pc.addIceCandidate(msg.candidate).catch(() => {});
+    } else if (msg.type === 'request-frames') {
+      boothOnline = true;
+      startFrames(msg.fps);
+    } else if (msg.type === 'stop-frames') {
+      stopFrames(); closePeer();
+      setLinkStatus('Booth is using another camera', 'warn', 'Press C on the booth to switch back to the phone.');
+    }
+  };
+
+  sock.onclose = (ev) => {
+    if (ws !== sock) return;
+    boothOnline = false;
+    stopFrames(); closePeer();
+    if (ev.code === 4001) {
+      pausedByReplace = true;
+      // Another camera tab took over. Pause here instead of fighting it for the connection.
+      cameraError = false;
+      setStatus('Paused — camera open in another tab', 'warn', 'Tap "Use This Tab" to stream from this tab instead.');
+      startBtn.textContent = 'Use This Tab';
+      startBtn.style.display = '';
+      startBtn.onclick = () => { pausedByReplace = false; startBtn.onclick = null; startBtn.textContent = 'Allow Camera'; startBtn.style.display = 'none'; wsAttempts = 0; connectWS(); startCamera().then(ok => { if (ok && pendingOfferRequest) sendOffer(); }); };
+      if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+      return;
+    }
+    wsAttempts++;
+    const delay = Math.min(WS_RECONNECT_BASE_MS * 2 ** (wsAttempts - 1), WS_RECONNECT_MAX_MS);
+    if (wsAttempts > 3) {
+      setLinkStatus('Connection failed — retrying', 'bad',
+        'Check the USB cable, keep the booth launcher window open on the PC, and make sure USB debugging is allowed.');
+    } else {
+      setLinkStatus('Reconnecting…', 'warn');
+    }
+    wsReconnectTimer = setTimeout(connectWS, delay);
+  };
+}
+
+startBtn.addEventListener('click', async () => {
+  if (startBtn.onclick) return; // "Use This Tab" mode is handled by its own handler
+  if (await startCamera() && pendingOfferRequest) sendOffer();
+});
+
+flipBtn.addEventListener('click', async () => {
+  facingMode = facingMode === 'user' ? 'environment' : 'user';
+  const hadFrames = !!frameTimer;
+  if (await startCamera()) {
+    // New tracks: renegotiate WebRTC (frame fallback just keeps reading the <video>).
+    if (!hadFrames && boothOnline) sendOffer();
+  }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    requestWakeLock();
+    if (!pausedByReplace && (!ws || ws.readyState === WebSocket.CLOSED)) connectWS();
+  }
+});
+
+(async () => {
+  connectWS();
+  if (await startCamera() && pendingOfferRequest) sendOffer();
+})();
+</script>
+</body>
+</html>

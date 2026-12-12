@@ -1,0 +1,12 @@
+# Installed / downloaded per laptop
+node_modules/
+platform-tools/
+
+# Guests' photos stay on the booth laptop
+output/*
+!output/.gitkeep
+
+# Local build output and tool settings
+dist/
+.claude/
+*.log
