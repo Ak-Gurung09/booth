@@ -10,3 +10,7 @@ output/*
 dist/
 .claude/
 *.log
+
+# Template designs stay on the booth laptop (third-party artwork)
+public/templates/*
+!public/templates/templates.json

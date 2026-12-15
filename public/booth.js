@@ -155,6 +155,19 @@ async function loadCustomOverlays() {
   } catch {}
 }
 
+// Picture templates (public/templates/) have a fixed number of photo slots.
+async function loadPictureTemplates() {
+  if (typeof StripTemplates === 'undefined') return;
+  const list = await StripTemplates.loadAll();
+  list.forEach(t => TEMPLATES.push(t));
+  if (list.length) updateSelectorsUI();
+}
+
+// A template fits a session when it is a drawn layout (any count) or has exactly that many slots.
+function templateFits(tpl, n) {
+  return tpl.layout !== 'picture' || tpl.slotCount === n;
+}
+
 function updateSelectorsUI() {
   document.getElementById('filterName').textContent = FILTERS[filterIndex].name;
   document.getElementById('filterIdx').textContent = `${filterIndex + 1} / ${FILTERS.length}`;
@@ -180,7 +193,16 @@ function cycleFilter(dir) {
 // Template can be picked before a session (IDLE) and changed afterwards on the review screen.
 function cycleTemplate(dir) {
   if (fsmState !== 'IDLE' && fsmState !== 'REVIEW') return;
-  templateIndex = (templateIndex + dir + TEMPLATES.length) % TEMPLATES.length;
+  const len = TEMPLATES.length;
+  let next = templateIndex;
+  for (let step = 0; step < len; step++) {
+    next = (next + dir + len) % len;
+    // After the shoot the photo count is fixed, so skip picture templates with a different slot count.
+    if (fsmState !== 'REVIEW' || templateFits(TEMPLATES[next], capturedCanvases.length)) break;
+  }
+  templateIndex = next;
+  const tpl = TEMPLATES[templateIndex];
+  if (fsmState === 'IDLE' && tpl.layout === 'picture') shotCount = tpl.slotCount;
   updateSelectorsUI();
   flashKeyboardGlow(templateBox);
   if (fsmState === 'REVIEW') restyleStrip();
@@ -209,6 +231,7 @@ function drawTemplatePreview() {
   const cv = document.getElementById('templatePreview');
   if (!cv) return;
   const tpl = TEMPLATES[templateIndex];
+  if (tpl.layout === 'picture') { drawPicturePreview(cv, tpl); return; }
   const n = shotCount;
   const grid = tpl.layout === 'grid';
   const rows = grid ? Math.ceil(n / 2) : n;
@@ -239,6 +262,22 @@ function drawTemplatePreview() {
   ctx.fillRect(w / 2 - 8, h - footer / 2 - 1.5, 16, 3);
 }
 
+// Mini picture template: the design itself, with numbered tinted slots behind the cut-outs.
+function drawPicturePreview(cv, tpl) {
+  const maxW = 104, maxH = 150;
+  const k = Math.min(maxW / tpl.width, maxH / tpl.height);
+  const w = Math.round(tpl.width * k), h = Math.round(tpl.height * k);
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  cv.style.width = w + 'px'; cv.style.height = h + 'px';
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr * k, 0, 0, dpr * k, 0, 0);
+  ctx.clearRect(0, 0, tpl.width, tpl.height);
+  ctx.fillStyle = 'rgba(155,107,255,0.45)';
+  tpl.slots.forEach(r => ctx.fillRect(r.x, r.y, r.w, r.h));
+  ctx.drawImage(tpl.frame, 0, 0);
+}
+
 function renderThumbSlots() {
   progressLabel.textContent = `${capturedCanvases.length} / ${shotCount} Photos`;
   shotThumbs.innerHTML = '';
@@ -259,6 +298,8 @@ function renderThumbSlots() {
 function setShotCount(n) {
   if (fsmState !== 'IDLE') return;
   shotCount = n;
+  // A picture template with a different number of slots can't hold this many photos.
+  if (!templateFits(TEMPLATES[templateIndex], n)) templateIndex = 0;
   updateSelectorsUI();
 }
 
@@ -898,6 +939,12 @@ function retryDevelop() {
 
 // Strip Compositor
 function buildStrip(shots, tpl) {
+  if (tpl.layout === 'picture') {
+    if (shots.length !== tpl.slotCount) throw new Error(`This template needs ${tpl.slotCount} photos`);
+    const url = StripTemplates.compose(shots, tpl).toDataURL('image/png');
+    if (!url.startsWith('data:image/png')) throw new Error('Strip image could not be encoded');
+    return url;
+  }
   const c = document.createElement('canvas');
   const ctx = c.getContext('2d');
   if (!ctx) throw new Error('Canvas unavailable');
@@ -1086,6 +1133,6 @@ window.addEventListener('keydown', (e) => {
 });
 
 updateSelectorsUI();
-loadCustomOverlays();
+loadCustomOverlays().then(loadPictureTemplates);
 connectPhoneWS();
 requestAnimationFrame(renderLoop);

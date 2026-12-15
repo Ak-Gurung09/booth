@@ -25,6 +25,24 @@ app.get('/', (req, res) => res.redirect('/booth'));
 app.get('/booth', (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'booth.html')));
 app.get('/camera', (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'camera.html')));
 
+// Picture strip templates: full strip designs whose empty photo slots are detected in the browser.
+const TEMPLATES_DIR = path.join(PUBLIC_DIR, 'templates');
+app.get('/api/templates', (req, res) => {
+  try {
+    // Optional per-design settings (name, slot seed points, ...), keyed by file name.
+    let config = {};
+    try { config = JSON.parse(fs.readFileSync(path.join(TEMPLATES_DIR, 'templates.json'), 'utf8')); }
+    catch (err) { if (err.code !== 'ENOENT') console.warn('templates.json ignored:', err.message); }
+    const files = fs.readdirSync(TEMPLATES_DIR)
+      .filter(f => /\.(jpe?g|png|webp)$/i.test(f))
+      .filter(f => !(config[f] && config[f].hidden))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    res.json(files.map(f => ({ file: f, url: '/templates/' + encodeURIComponent(f), config: config[f] || {} })));
+  } catch {
+    res.json([]);
+  }
+});
+
 app.get('/api/overlays', (req, res) => {
   try {
     const files = fs.readdirSync(OVERLAYS_DIR).filter(f => f.toLowerCase().endsWith('.png'));

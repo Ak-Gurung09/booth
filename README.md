@@ -5,6 +5,7 @@ It shoots a timed photo session, then makes a **photo strip** and an **animated 
 
 - 5-second countdown before every shot, with keep / retake after each one
 - 18 live filters and 8 strip templates (including a 2×2 grid), changeable before and after the session
+- 16 decorated picture templates. To add your own, drop a strip design (JPG/PNG/WebP with plain black or white photo boxes) into `public/templates/`. The booth finds the photo boxes itself and sets the photo count to match. `public/templates/templates.json` can give it a name, or crop it, or mark the boxes by hand when they blend into the background
 - Phone connects over USB. The booth sets up the link, keeps it alive and opens the camera page on the phone
 - Works without internet after the first start. The laptop webcam can be used as a backup
 
