@@ -254,6 +254,19 @@ const StripTemplates = (() => {
     ctx.drawImage(shot, (sw - cw) / 2, (sh - chh) / 2, cw, chh, x, y, w, h);
   }
 
+  // Photos bleed a few pixels under the frame edge (so no gap shows), unless several photos share
+  // one window, where the gaps between them are part of the design.
+  const BLEED = 6;
+  const bleedOf = tpl => (tpl.slots.length > tpl.holes.length ? 0 : BLEED);
+
+  // Width / height of the area photo `i` fills. The camera captures exactly this shape, so the
+  // photo lands in its slot whole, with nothing cropped or stretched.
+  function photoAspect(tpl, i) {
+    const r = tpl.slots.find(s => s.photo === i) || tpl.slots[0];
+    const b = bleedOf(tpl);
+    return (r.w + 2 * b) / (r.h + 2 * b);
+  }
+
   // Composite photos into a picture template. Returns a canvas.
   function compose(shots, tpl) {
     const k = tpl.renderScale;
@@ -265,12 +278,11 @@ const StripTemplates = (() => {
     ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = tpl.fill;
     ctx.fillRect(0, 0, c.width, c.height);
-    // Photos bleed a few pixels under the frame unless several cells share one hole (gaps matter).
-    const sharedHole = tpl.slots.length > tpl.holes.length;
+    const b = bleedOf(tpl);
     tpl.slots.forEach(r => {
       const s = shots[r.photo];
       if (!s) return;
-      drawCover(ctx, s, { x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k }, sharedHole ? 0 : 6 * k);
+      drawCover(ctx, s, { x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k }, b * k);
     });
     ctx.drawImage(tpl.frame, 0, 0, c.width, c.height);
     return c;
@@ -310,5 +322,5 @@ const StripTemplates = (() => {
     return result;
   }
 
-  return { loadAll, analyse, compose, loadImage };
+  return { loadAll, analyse, compose, loadImage, photoAspect, drawCover };
 })();

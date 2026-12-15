@@ -284,6 +284,7 @@ function renderThumbSlots() {
   for (let i = 0; i < shotCount; i++) {
     const div = document.createElement('div');
     div.className = 'thumb-slot' + (capturedCanvases[i] ? ' filled' : '');
+    div.style.aspectRatio = String(shotAspect(i)); // same shape as the photo it will hold
     if (capturedCanvases[i]) {
       const img = document.createElement('img');
       img.src = capturedCanvases[i].toDataURL('image/jpeg', 0.72);
@@ -351,10 +352,43 @@ function renderLoop() {
   if (sourceMode === 'phone' && usingFrameStream && cameraReady && performance.now() - lastFrameAt > FRAME_STALL_MS) {
     setCameraUI(false, 'Phone Paused', 'Keep the camera page open and the phone screen on.');
   }
+  // The viewfinder has the exact shape of the next photo, so what guests see is what gets saved.
+  const a = shotAspect(nextShotIndex());
+  const vw = Math.round(LIVE_HEIGHT * a);
+  if (previewCanvas.width !== vw || previewCanvas.height !== LIVE_HEIGHT) {
+    previewCanvas.width = vw;
+    previewCanvas.height = LIVE_HEIGHT;
+  }
   if (cameraReady && isSourceReady()) {
     drawCroppedVideo(pCtx, activeSource(), previewCanvas.width, previewCanvas.height, mirror, FILTERS[filterIndex].css);
   }
   requestAnimationFrame(renderLoop);
+}
+
+// ---------------- Photo shape ----------------
+const LIVE_HEIGHT = 720;
+const SHOT_PIXELS = 1280 * 960; // every shot has about this many pixels, whatever its shape
+const BUILTIN_ASPECT = 4 / 3;   // the drawn strips use 4:3 cells
+
+// Width / height of photo `i` for the chosen template: the shape of its slot.
+function shotAspect(i) {
+  const tpl = TEMPLATES[templateIndex];
+  if (tpl && tpl.layout === 'picture' && typeof StripTemplates !== 'undefined') {
+    return StripTemplates.photoAspect(tpl, Math.min(i, tpl.slotCount - 1));
+  }
+  return BUILTIN_ASPECT;
+}
+
+// The photo the camera takes next (a retake replaces the same one).
+function nextShotIndex() {
+  return Math.min(capturedCanvases.length, Math.max(0, shotCount - 1));
+}
+
+// Draw a photo into a cell, filling it and cropping only what can't fit (never stretching).
+function drawPhotoInCell(ctx, shot, x, y, w, h) {
+  const scale = Math.max(w / shot.width, h / shot.height);
+  const sw = w / scale, sh = h / scale;
+  ctx.drawImage(shot, (shot.width - sw) / 2, (shot.height - sh) / 2, sw, sh, x, y, w, h);
 }
 
 // ---------------- Phone connection (WebSocket signaling + WebRTC, USB frame-stream fallback) ----------------
@@ -705,11 +739,12 @@ async function waitForCamera(token) {
   countdownOverlay.classList.remove('active');
 }
 
-function captureShot() {
+function captureShot(index) {
   if (!isSourceReady()) throw new Error('The camera has no picture right now.');
+  const a = shotAspect(index);
   const shot = document.createElement('canvas');
-  shot.width = 960;
-  shot.height = 720;
+  shot.width = Math.round(Math.sqrt(SHOT_PIXELS * a));
+  shot.height = Math.round(shot.width / a);
   const sCtx = shot.getContext('2d');
   if (!sCtx) throw new Error('Could not prepare the photo canvas.');
   drawCroppedVideo(sCtx, activeSource(), shot.width, shot.height, mirror, FILTERS[filterIndex].css);
@@ -782,7 +817,7 @@ async function runCaptureSequence(token) {
     }
 
     // Shutter Flash + Capture
-    const { shot, previewUrl } = captureShot();
+    const { shot, previewUrl } = captureShot(i);
     playBeep(1020, 0.11);
     flashOverlay.classList.add('flash');
     setTimeout(() => flashOverlay.classList.remove('flash'), 75);
@@ -965,7 +1000,7 @@ function buildStrip(shots, tpl) {
       const col = i % 2, row = Math.floor(i / 2);
       const lonely = shots.length % 2 === 1 && i === shots.length - 1;
       const x = lonely ? (c.width - cellW) / 2 : pad + col * (cellW + gap);
-      ctx.drawImage(s, x, pad + row * (cellH + gap), cellW, cellH);
+      drawPhotoInCell(ctx, s, x, pad + row * (cellH + gap), cellW, cellH);
     });
   } else {
     const cellW = 640, cellH = 480;
@@ -985,7 +1020,7 @@ function buildStrip(shots, tpl) {
     }
 
     shots.forEach((s, i) => {
-      ctx.drawImage(s, pad, pad + i * (cellH + gap), cellW, cellH);
+      drawPhotoInCell(ctx, s, pad, pad + i * (cellH + gap), cellW, cellH);
     });
   }
 
@@ -1018,7 +1053,10 @@ function buildStrip(shots, tpl) {
 
 function buildGifInWorker(shots) {
   return new Promise((resolve, reject) => {
-    const gifW = 480, gifH = 360;
+    // GIF frames take the photos' own shape (longest side 480px), so nothing is stretched.
+    const ga = shots[0] ? shots[0].width / shots[0].height : 4 / 3;
+    const gifW = ga >= 1 ? 480 : Math.round(480 * ga);
+    const gifH = ga >= 1 ? Math.round(480 / ga) : 480;
     let worker = null;
     let settled = false;
     const finish = (fn, val) => {
@@ -1038,7 +1076,7 @@ function buildGifInWorker(shots) {
 
       const frameBuffers = shots.map(s => {
         tCtx.clearRect(0, 0, gifW, gifH);
-        tCtx.drawImage(s, 0, 0, gifW, gifH);
+        drawPhotoInCell(tCtx, s, 0, 0, gifW, gifH);
         return tCtx.getImageData(0, 0, gifW, gifH).data.buffer;
       });
 
