@@ -4,6 +4,7 @@
 // photos show through underneath while the frame art, stickers and text stay on top.
 // public/templates/templates.json can give a design a name and, when automatic detection can't
 // separate a slot from the paper around it, a point inside each slot ("seeds", source pixels).
+// A design whose holes are already see-through lists its photo places there instead ("slots").
 
 const StripTemplates = (() => {
   const DARK_MAX = 60;         // every channel at or below this = slot black
@@ -245,46 +246,104 @@ const StripTemplates = (() => {
     };
   }
 
-  // Draw `shot` to fill the slot completely (cover), centred, cropping what doesn't fit.
-  function drawCover(ctx, shot, r, bleed) {
-    const x = r.x - bleed, y = r.y - bleed, w = r.w + bleed * 2, h = r.h + bleed * 2;
+  // A design that is already cut out: cfg.slots = [[x, y, w, h, photo]], in reading order. `photo`
+  // is only needed when two places show the same photo, as on a sheet with two equal strips.
+  function ready(img, cfg) {
+    const slots = cfg.slots.map(([x, y, w, h, photo], i) => ({ x, y, w, h, photo: photo ?? i }));
+    return {
+      frame: img, width: img.naturalWidth, height: img.naturalHeight,
+      slotCount: Math.max(...slots.map(s => s.photo)) + 1,
+      slots, holes: slots,
+      fill: cfg.fill || '#000'
+    };
+  }
+
+  // The print paper is 4 x 6 inches at 300 dots per inch. It holds one 4 x 6 design, two 2 x 6 strips
+  // or eight 1.5 x 2 keychain photos.
+  const PAPER = { strip: { w: 600, h: 1800, name: '2×6 in' }, sheet: { w: 1200, h: 1800, name: '4×6 in' }, keychain: { w: 450, h: 600, name: '1.5×2 in' } };
+  const MAX_STRETCH = 1.07; // a design this close to the paper's shape is stretched, not given margins
+
+  // Puts a design on the paper size nearest to its own shape. Only the artwork is stretched: the
+  // photos are taken in the shape of the finished slots. Other shapes keep theirs, with margins.
+  function fitPaper(info, cfg) {
+    const paper = info.width / info.height < Math.SQRT2 / 3 ? 'strip' : 'sheet';
+    const { w: W, h: H } = PAPER[paper];
+    let sx = W / info.width, sy = H / info.height;
+    if (Math.max(sx / sy, sy / sx) > MAX_STRETCH) sx = sy = Math.min(sx, sy);
+    const art = { w: info.width * sx, h: info.height * sy };
+    art.x = (W - art.w) / 2;
+    art.y = (H - art.h) / 2;
+    const place = s => ({ x: art.x + s.x * sx, y: art.y + s.y * sy, w: s.w * sx, h: s.h * sy, photo: s.photo });
+    return {
+      ...info, paper, art, width: W, height: H,
+      slots: info.slots.map(place),
+      // Photos bleed a few pixels under the frame edge (so no gap shows), unless several photos share
+      // one window, where the gaps between them are part of the design.
+      bleed: info.slots.length > info.holes.length ? 0 : 6 * Math.max(1, sx, sy),
+      margin: cfg.paper || '#fff'
+    };
+  }
+
+  // Draw `shot` to fill the cell completely (cover), centred, cropping what doesn't fit.
+  function drawCover(ctx, shot, { x, y, w, h }) {
     const sw = shot.width, sh = shot.height;
     const scale = Math.max(w / sw, h / sh);
     const cw = w / scale, chh = h / scale;
     ctx.drawImage(shot, (sw - cw) / 2, (sh - chh) / 2, cw, chh, x, y, w, h);
   }
 
-  // Photos bleed a few pixels under the frame edge (so no gap shows), unless several photos share
-  // one window, where the gaps between them are part of the design.
-  const BLEED = 6;
-  const bleedOf = tpl => (tpl.slots.length > tpl.holes.length ? 0 : BLEED);
+  // Divides an area among `n` photos in rows, so that the most stretched photo is as little stretched
+  // as possible. When the rows do not come out even, the first rows hold one photo more.
+  function fillArea({ x, y, w, h }, n, gap) {
+    let best = null;
+    for (let rows = 1; rows <= n; rows++) {
+      const rowH = (h - gap * (rows - 1)) / rows;
+      const cells = [];
+      for (let r = 0; r < rows; r++) {
+        const inRow = Math.floor(n / rows) + (r < n % rows ? 1 : 0);
+        const cellW = (w - gap * (inRow - 1)) / inRow;
+        for (let c = 0; c < inRow; c++) cells.push({ x: x + c * (cellW + gap), y: y + r * (rowH + gap), w: cellW, h: rowH });
+      }
+      const worst = Math.max(...cells.map(c => Math.abs(Math.log(c.w / c.h / 1.1))));
+      if (!best || worst < best.worst) best = { worst, cells };
+    }
+    return best.cells;
+  }
 
-  // Width / height of the area photo `i` fills. The camera captures exactly this shape, so the
-  // photo lands in its slot whole, with nothing cropped or stretched.
-  function photoAspect(tpl, i) {
-    const r = tpl.slots.find(s => s.photo === i) || tpl.slots[0];
-    const b = bleedOf(tpl);
-    return (r.w + 2 * b) / (r.h + 2 * b);
+  // Where `n` photos go in a picture design. The design stays as it is: with fewer photos than holes
+  // the photos repeat, with more photos some holes are divided. `split` marks the divided holes.
+  const SPLIT_GAP = 12;
+  function layout(tpl, n) {
+    const b = tpl.bleed, holes = tpl.slotCount;
+    return tpl.slots.flatMap(s => {
+      const hole = { x: s.x - b, y: s.y - b, w: s.w + b * 2, h: s.h + b * 2 };
+      if (n <= holes) return [{ ...hole, photo: s.photo % n }];
+      const each = Math.floor(n / holes), single = holes - n % holes; // the last holes take the extra photos
+      const first = s.photo * each + Math.max(0, s.photo - single);
+      return fillArea(hole, each + (s.photo >= single ? 1 : 0), SPLIT_GAP).map((c, i) => ({ ...c, photo: first + i, split: hole }));
+    });
   }
 
   // Composite photos into a picture template. Returns a canvas.
   function compose(shots, tpl) {
-    const k = tpl.renderScale;
     const c = document.createElement('canvas');
-    c.width = Math.round(tpl.width * k);
-    c.height = Math.round(tpl.height * k);
+    c.width = tpl.width;
+    c.height = tpl.height;
     const ctx = c.getContext('2d');
     if (!ctx) throw new Error('Canvas unavailable');
     ctx.imageSmoothingQuality = 'high';
-    ctx.fillStyle = tpl.fill;
+    ctx.fillStyle = tpl.margin;
     ctx.fillRect(0, 0, c.width, c.height);
-    const b = bleedOf(tpl);
-    tpl.slots.forEach(r => {
-      const s = shots[r.photo];
-      if (!s) return;
-      drawCover(ctx, s, { x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k }, b * k);
+    ctx.fillStyle = tpl.fill;
+    ctx.fillRect(tpl.art.x + 2, tpl.art.y + 2, tpl.art.w - 4, tpl.art.h - 4); // not up to the soft outer edge
+    layout(tpl, shots.length).forEach(c => {
+      if (c.split) { // white between the photos that share a hole
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(c.split.x, c.split.y, c.split.w, c.split.h);
+      }
     });
-    ctx.drawImage(tpl.frame, 0, 0, c.width, c.height);
+    layout(tpl, shots.length).forEach(c => drawCover(ctx, shots[c.photo], c));
+    ctx.drawImage(tpl.frame, tpl.art.x, tpl.art.y, tpl.art.w, tpl.art.h);
     return c;
   }
 
@@ -300,19 +359,15 @@ const StripTemplates = (() => {
     for (const t of list) {
       try {
         const img = await loadImage(t.url);
-        const info = analyse(img, t.config || {});
+        const info = t.config && t.config.slots ? ready(img, t.config) : analyse(img, t.config || {});
         if (!info) { console.warn('No photo slots found in template', t.file); continue; }
-        // Render so each photo is at least ~560px wide, capped to keep the PNG a sensible size.
-        const minSlotW = Math.min(...info.slots.map(s => s.w));
-        const renderScale = Math.min(Math.max(1, 560 / minSlotW), 2.5);
         result.push({
           id: 'picture-' + t.file,
           file: t.file,
           name: (t.config && t.config.name) || prettyName(t.file),
           bg: '#0D0A1A', ink: '#F5F3FF', accent: '#9B6BFF',
           layout: 'picture',
-          renderScale,
-          ...info
+          ...fitPaper(info, t.config || {})
         });
       } catch (err) {
         console.warn('Template skipped:', t.file, err);
@@ -322,5 +377,5 @@ const StripTemplates = (() => {
     return result;
   }
 
-  return { loadAll, analyse, compose, loadImage, photoAspect, drawCover };
+  return { PAPER, loadAll, analyse, compose, loadImage, layout, fillArea, drawCover };
 })();

@@ -1,173 +1,142 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="curtain">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Kiju PhotoBooth</title>
+<link rel="icon" href="/icon.svg">
+<script>
+  // Before the first paint, so the other theme never flashes up.
+  try { if (localStorage.getItem('kiju-theme') === 'stickers') document.documentElement.dataset.theme = 'stickers'; } catch {}
+</script>
+<link rel="stylesheet" href="/ui.css">
 <link rel="stylesheet" href="/booth.css">
+<link rel="stylesheet" href="/curtain.css">
+<link rel="stylesheet" href="/stickers.css">
 </head>
-<body>
-<canvas id="fluidCanvas"></canvas>
+<body data-state="IDLE" data-live="false">
+<div id="splashScreen" class="splash" aria-hidden="true"><b>Kiju</b><span id="splashInfo"></span></div>
 
-<div class="world-3d">
-  <!-- Aesthetic Luminous Splash Screen (triggers on Space before 3D flythrough) -->
-  <div id="splashScreen" class="splash-3d">
-    <div class="splash-ring"></div>
-    <div class="splash-wordmark">
-      <div class="splash-kiju">KIJU</div>
-      <div class="splash-sub">P H O T O B O O T H</div>
+<!-- data-show lists the session states in which a part is on screen (see syncActions in booth.js). -->
+<div class="app">
+  <h1 class="brand">Kiju<span> PhotoBooth</span></h1>
+
+  <button id="themeBtn" class="theme-switch" data-show="IDLE REVIEW" onclick="toggleTheme()">
+    <svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M3 4h26v4H3zM4 10h10c0 8-3 13-10 16zM28 10H18c0 8 3 13 10 16z"/></svg>
+    <svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M16 27C2 18 4 6 10.7 5.3c3 0 4.6 2 5.3 4.3.7-2.3 2.3-4.3 5.3-4.3C28 6 30 18 16 27Z"/></svg>
+  </button>
+
+  <section class="stage" aria-label="Camera">
+    <div class="frame">
+      <video id="hiddenVideo" autoplay playsinline muted style="display:none;"></video>
+      <canvas id="previewCanvas" class="picture" width="960" height="720"></canvas>
+      <div class="picture shot" data-show="SHOT_DECISION">
+        <img id="decisionImg" alt="The photo just taken" draggable="false">
+        <div id="stuckLayer"></div>
+      </div>
+      <div class="drape left"></div>
+      <div class="drape right"></div>
+
+      <div id="emptyState" class="sign">
+        <h2 id="emptyTitle">Connecting…</h2>
+        <p id="emptyHint" aria-live="polite"></p>
+        <button id="emptySourceBtn" class="btn btn-lg" onclick="toggleCameraSource()"><span class="source-label">Use laptop webcam</span> <kbd>C</kbd></button>
+      </div>
+
+      <div class="sign" data-show="ERROR" role="alertdialog" aria-labelledby="processErrorTitle" aria-describedby="processErrorMsg" hidden>
+        <h2 id="processErrorTitle">The session stopped</h2>
+        <p id="processErrorMsg"></p>
+        <div class="actions">
+          <button class="btn btn-lg" onclick="resetSession()">Start over <kbd>R</kbd></button>
+          <button id="processRetryBtn" class="btn btn-primary btn-lg" onclick="retryDevelop()">Try again <kbd>Space</kbd></button>
+        </div>
+      </div>
+
+      <div id="flashOverlay" class="flash-overlay"></div>
     </div>
-    <div class="splash-pill">THE MOMENT, BEAUTIFULLY KEPT</div>
+  </section>
+
+  <canvas id="templatePreview" class="template-preview" data-show="IDLE COUNTDOWN SHOT_DECISION" role="img" aria-label="Preview of the strip"></canvas>
+
+  <div class="panel">
+    <div class="counts-field" data-show="IDLE">
+      <div class="products" role="group" aria-label="What to print">
+        <button id="stripBtn" class="btn" onclick="setKeychain(false)">Photo strip</button>
+        <button id="keychainBtn" class="btn" title="Keychain (K)" onclick="setKeychain(true)">Keychain</button>
+      </div>
+      <div class="stepper" role="group" aria-label="Number of photos">
+        <button id="fewerBtn" class="btn btn-step" onclick="setShotCount(shotCount - 1)" aria-label="Fewer photos"><svg viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4 7 11l7 7"/></svg></button>
+        <div class="stepper-value" aria-live="polite"><b id="countValue"></b><small id="countNote"></small></div>
+        <button id="moreBtn" class="btn btn-step" onclick="setShotCount(shotCount + 1)" aria-label="More photos"><svg viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4l7 7-7 7"/></svg></button>
+      </div>
+    </div>
+
+    <div class="filter-field" data-show="IDLE COUNTDOWN SHOT_DECISION">
+      <div id="filterLabel" class="field-label">Filter</div>
+      <div class="stepper" role="group" aria-label="Filter">
+          <button class="btn btn-step" onclick="cycleFilter(-1)" aria-label="Previous filter"><svg viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4 7 11l7 7"/></svg></button>
+          <div class="stepper-value" aria-live="polite"><b id="filterName"></b><small id="filterIdx"></small></div>
+          <button class="btn btn-step" onclick="cycleFilter(1)" aria-label="Next filter"><svg viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4l7 7-7 7"/></svg></button>
+        </div>
+    </div>
+
+    <div class="template-field strip-only" data-show="IDLE COUNTDOWN SHOT_DECISION">
+      <div class="field-label">Strip design</div>
+      <div class="stepper" role="group" aria-label="Strip design">
+          <button class="btn btn-step" onclick="cycleTemplate(-1)" aria-label="Previous strip design"><svg viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4 7 11l7 7"/></svg></button>
+          <div class="stepper-value" aria-live="polite"><b id="templateName"></b><small id="templateIdx"></small></div>
+          <button class="btn btn-step" onclick="cycleTemplate(1)" aria-label="Next strip design"><svg viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4l7 7-7 7"/></svg></button>
+        </div>
+    </div>
+
+    <div class="go" data-show="IDLE REVIEW">
+      <button id="startBtn" class="btn btn-primary stacked start" onclick="startSession()" disabled><span id="startLabel">Start</span><kbd>Space</kbd></button>
+      <div class="toggles" data-show="IDLE">
+        <button id="mirrorBtn" class="btn" aria-pressed="true" title="Mirror (M)" onclick="toggleMirror()">Mirror on</button>
+        <button id="sourceBtn" class="btn" title="Switch camera (C)" onclick="toggleCameraSource()" hidden><span class="source-label">Use laptop webcam</span></button>
+      </div>
+    </div>
+
+    <div id="lamps" class="lamps" data-show="COUNTDOWN" aria-hidden="true" hidden>
+      <svg viewBox="-150 -150 300 300"><polygon points="140,0 103,24 126,61 83,66 87,109 46,96 31,136 0,106 -31,136 -46,96 -87,109 -83,66 -126,61 -103,24 -140,0 -103,-24 -126,-61 -83,-66 -87,-109 -46,-96 -31,-136 -0,-106 31,-136 46,-96 87,-109 83,-66 126,-61 103,-24" fill="#FFE23D" stroke="#3B0A45" stroke-width="8" stroke-linejoin="round"/></svg>
+    </div>
+    <div id="shotLabel" class="shot-label" data-show="COUNTDOWN SHOT_DECISION PROCESSING" role="status" hidden></div>
+
+    <div class="decide" data-show="SHOT_DECISION" hidden>
+      <button class="btn stacked retake" onclick="resolveShotDecision('retake')">Retake <kbd>R</kbd></button>
+      <button class="btn btn-primary stacked keep" onclick="resolveShotDecision('keep')"><span id="keepShotLabel">Keep it</span> <kbd>Space</kbd></button>
+    </div>
+    <button class="btn btn-quiet cancel" data-show="SHOT_DECISION" onclick="resetSession()" hidden>Cancel session <kbd>Esc</kbd></button>
+
+    <div class="tray" data-show="SHOT_DECISION" role="group" aria-labelledby="trayLabel" hidden>
+      <div id="trayLabel" class="field-label">Tap or drag a sticker</div>
+      <div id="trayButtons"></div>
+      <button id="peelBtn" class="btn" onclick="peelSticker()">Peel off the last one</button>
+      <p>Drag one off the photo to remove it.</p>
+    </div>
   </div>
 
-  <div id="appShell" class="app">
-    <header class="topbar glass-panel">
-      <div class="wordmark-wrap">
-        <span class="brand-kiju">KIJU</span>
-        <div class="wordmark-sub">
-          <span class="title">PHOTOBOOTH</span>
-          <span class="tag">THE MOMENT, BEAUTIFULLY KEPT</span>
+  <div class="review" data-show="REVIEW" hidden>
+    <div class="slot"></div>
+    <figure class="strip"><img id="stripPreview" alt="Finished photo strip" draggable="false"></figure>
+    <figure class="gif">
+      <img id="gifPreview" alt="Animated GIF of the photos">
+      <figcaption id="gifStatus">Animated GIF</figcaption>
+    </figure>
+    <div class="stepper strip-only" role="group" aria-label="Strip design">
+          <button class="btn btn-step" onclick="cycleTemplate(-1)" aria-label="Previous strip design"><svg viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4 7 11l7 7"/></svg></button>
+          <div class="stepper-value" aria-live="polite"><b id="reviewTemplateName"></b><small id="reviewTemplateIdx"></small></div>
+          <button class="btn btn-step" onclick="cycleTemplate(1)" aria-label="Next strip design"><svg viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4l7 7-7 7"/></svg></button>
         </div>
-      </div>
-      <div class="status-group">
-        <button id="sourceBtn" class="btn-ghost liquid-target" onclick="toggleCameraSource()"><span>Source: Phone USB (C)</span></button>
-        <div id="camPill" class="pill"><span class="dot"></span><span id="camStatus">Camera Offline</span></div>
-      </div>
-    </header>
-
-    <main class="workspace">
-      <aside class="sidebar glass-panel">
-        <div>
-          <div class="side-title">Ready when you are.</div>
-          <div class="side-sub">Pick your shots, live filter, and strip style. Press Space to fly in.</div>
-
-          <div class="control-group">
-            <div class="control-label"><span>Photo Count</span><span class="kbd">3 / 4 / 5</span></div>
-            <div class="seg-row">
-              <button class="seg-btn liquid-target" data-shots="3" onclick="setShotCount(3)"><span>3</span></button>
-              <button class="seg-btn liquid-target active" data-shots="4" onclick="setShotCount(4)"><span>4</span></button>
-              <button class="seg-btn liquid-target" data-shots="5" onclick="setShotCount(5)"><span>5</span></button>
-            </div>
-          </div>
-
-          <div class="control-group">
-            <div class="control-label"><span>Live Filter</span><span class="kbd">&larr; / &rarr;</span></div>
-            <div id="filterBox" class="selector-box liquid-target" onclick="cycleFilter(1)">
-              <span id="filterName">Normal</span>
-              <span id="filterIdx" style="color:var(--lavender);font-size:12px;font-family:var(--font-mono);">1 / 18</span>
-            </div>
-          </div>
-
-          <div class="control-group">
-            <div class="control-label"><span>Strip Template</span><span class="kbd">&uarr; / &darr;</span></div>
-            <div id="templateBox" class="selector-box liquid-target" onclick="cycleTemplate(1)">
-              <span id="templateName">Classic White Strip</span>
-              <span id="templateIdx" style="color:var(--lavender);font-size:12px;font-family:var(--font-mono);">1 / 8</span>
-            </div>
-            <canvas id="templatePreview" class="template-preview" aria-label="Strip layout preview"></canvas>
-          </div>
-        </div>
-
-        <div>
-          <div class="control-label"><span id="progressLabel">0 / 4 Photos</span><span class="kbd">M Mirror</span></div>
-          <div id="shotThumbs" class="shot-thumbs"></div>
-        </div>
-      </aside>
-
-      <section id="stageEl" class="stage glass-panel">
-        <video id="hiddenVideo" autoplay playsinline muted style="display:none;"></video>
-        <canvas id="previewCanvas" width="1280" height="720"></canvas>
-
-        <div id="emptyState" class="empty-state">
-          <h2>CONNECT YOUR CAMERA</h2>
-          <p>Open <strong>http://localhost:3000/camera</strong> on your USB-connected phone, or press <strong>C</strong> to test with your laptop webcam right now.</p>
-          <p id="emptyHint" class="empty-hint" aria-live="polite"></p>
-        </div>
-
-        <!-- Cinematic Per-Shot Decision Screen (Manual: waits for Retake or Keep & Continue) -->
-        <div id="shotDecisionOverlay" class="decision-overlay">
-          <div class="cinema-bar cinema-bar-top"></div>
-          <div class="cinema-bar cinema-bar-bottom"></div>
-
-          <div class="decision-content">
-            <div class="decision-meta">
-              <span id="decisionTag" class="decision-tag">SHOT 1 OF 4</span>
-              <span class="decision-prompt">KEEP THIS FRAME OR RETAKE?</span>
-            </div>
-
-            <div class="decision-frame">
-              <div class="decision-glow"></div>
-              <img id="decisionImg" alt="Captured Shot">
-            </div>
-
-            <div class="decision-actions">
-              <button id="retakeShotBtn" class="btn-decision btn-retake liquid-target" onclick="resolveShotDecision('retake')">
-                <span>Retake Shot</span>
-                <span class="kbd">R / Backspace</span>
-              </button>
-              <button id="keepShotBtn" class="btn-decision btn-keep liquid-target" onclick="resolveShotDecision('keep')">
-                <span id="keepShotLabel">Keep &amp; Continue</span>
-                <span class="kbd">Space / Enter</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div id="countdownOverlay" class="countdown-overlay">
-          <div id="countdownNum" class="countdown-num">5</div>
-          <div id="countdownSub" class="countdown-sub">LIVE PREVIEW — STRIKE A POSE</div>
-        </div>
-
-        <div id="flashOverlay" class="flash-overlay"></div>
-
-        <!-- Developing failed / timed out: never leave the user stuck on the loading screen -->
-        <div id="processErrorOverlay" class="process-error-overlay" role="alertdialog" aria-live="assertive">
-          <div class="process-error-card">
-            <span class="decision-tag">DEVELOPING INTERRUPTED</span>
-            <p id="processErrorMsg">Something went wrong while developing your strip.</p>
-            <div class="decision-actions">
-              <button class="btn-ghost liquid-target" onclick="resetSession()"><span>Start Over (R)</span></button>
-              <button id="processRetryBtn" class="btn-primary liquid-target" onclick="retryDevelop()"><span>Try Again (Space)</span></button>
-            </div>
-          </div>
-        </div>
-
-        <div id="reviewOverlay" class="review-overlay">
-          <div class="review-card">
-            <div class="review-template">
-              <button class="btn-ghost liquid-target" onclick="cycleTemplate(-1)" aria-label="Previous template"><span>&larr;</span></button>
-              <span id="reviewTemplateName">Classic White Strip</span>
-              <button class="btn-ghost liquid-target" onclick="cycleTemplate(1)" aria-label="Next template"><span>&rarr;</span></button>
-            </div>
-            <img id="stripPreview" alt="Photo Strip">
-            <span id="saveStatus">Saved to ./output/</span>
-          </div>
-          <div class="review-card">
-            <img id="gifPreview" alt="Animated GIF">
-            <span id="gifStatus">Animated GIF</span>
-          </div>
-        </div>
-      </section>
-    </main>
-
-    <footer class="bottombar glass-panel">
-      <div class="hints">
-        <span><span class="kbd">Space</span> Fly-In &amp; Keep</span>
-        <span><span class="kbd">R</span> Retake / Reset</span>
-        <span><span class="kbd">&larr; &rarr;</span> Filter</span>
-        <span><span class="kbd">&uarr; &darr;</span> Template</span>
-        <span><span class="kbd">3 4 5</span> Shots</span>
-      </div>
-      <div class="actions">
-        <button id="resetBtn" class="btn-ghost liquid-target" onclick="resetSession()"><span>Reset (R)</span></button>
-        <button id="startBtn" class="btn-primary liquid-target" onclick="startSession()"><span>Start Photo Session (Space)</span></button>
-      </div>
-    </footer>
+    <p id="saveStatus" class="save-status" role="status"></p>
   </div>
+
+  <div id="camPill" class="status"><span class="dot"></span><span id="camStatus" role="status">Connecting…</span></div>
 </div>
 
-<script src="/fluid.js"></script>
 <script src="/strip-templates.js"></script>
+<script src="/stickers.js"></script>
+<script src="/effects.js"></script>
 <script src="/booth.js"></script>
 </body>
 </html>

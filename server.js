@@ -176,7 +176,7 @@ const adb = new AdbManager({
 });
 const USB_LOG = {
   'installing': 'Setting up the USB phone tool (one-time download, about 8 MB)...',
-  'no-adb': 'ADB is not available yet. It is downloaded automatically when the laptop is online. Webcam still works (press C).',
+  'no-adb': 'The USB phone tool is not installed yet. The laptop webcam works without it (press C).',
   'no-device': 'Waiting for a phone on USB (data cable + USB debugging on).',
   'unauthorized': 'Phone found - tap "Allow USB debugging" on the phone.',
   'offline': 'Phone USB link offline - replug the cable.',
@@ -201,9 +201,9 @@ server.on('error', (err) => {
 // which makes http://localhost:3000 on the phone a secure context (camera access allowed).
 server.listen(PORT, '127.0.0.1', () => {
   console.log('');
-  console.log('  KIJU WEB BOOTH running offline at:');
-  console.log(`  -> Booth Monitor : http://localhost:${PORT}/booth`);
-  console.log(`  -> Phone Camera  : http://localhost:${PORT}/camera (via adb reverse)`);
+  console.log('  Kiju PhotoBooth is running:');
+  console.log(`  -> Booth screen : http://localhost:${PORT}/booth`);
+  console.log(`  -> Phone camera : http://localhost:${PORT}/camera (on the phone, over USB)`);
   console.log('');
   adb.start();
 });

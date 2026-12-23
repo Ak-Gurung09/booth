@@ -20,18 +20,24 @@ WHAT YOU NEED
   - On the phone, tap "Allow" on the USB debugging prompt (tick "Always allow").
   - The camera page opens on the phone by itself. Tap "Allow" for the camera.
     If it doesn't open, type http://localhost:3000/camera into Chrome on the phone.
-  - The booth shows "Phone USB Live" when it's ready.
+  - The booth shows "Phone connected" when it's ready.
 
 USING THE BOOTH
-  Space        Start a session / keep the shot
-  R            Retake / reset
-  Left/Right   Filter
-  Up/Down      Strip template (also changeable after the session)
-  3 / 4 / 5    Number of photos
+  Space        Start a session / keep the photo
+  R            Retake / start over
+  Esc          Cancel the session (while choosing keep or retake)
+  Left/Right   Filter (also between photos)
+  Up/Down      Strip design (also between photos and after the session)
+  1 to 9, + -  Number of photos (1 to 10)
+  K            Keychain / photo strip
   C            Switch between phone camera and laptop webcam
   M            Mirror
+  T            Switch the look (Curtain call / Sticker club)
 
   Strips and GIFs are saved in the "output" folder.
+  Each strip file is one 4x6 inch paper at 300 dpi: one 4x6 design, or a 2x6 strip
+  twice, to cut down the middle. Print it borderless at actual size (100%).
+  A keychain photo is on the paper 8 times at 1.5x2 inches. Cut along the white lines.
 
 IF THE PHONE DOESN'T CONNECT
   The booth screen says what is wrong. Most common fixes:

@@ -43,7 +43,7 @@ function findAdb(projectDir) {
   }
   // Finally: whatever is on PATH
   try {
-    const out = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['adb'], { encoding: 'utf8', windowsHide: true });
+    const out = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['adb'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     const first = out.split(/\r?\n/).map(s => s.trim()).find(Boolean);
     if (first) return first;
   } catch {}
@@ -201,7 +201,6 @@ class AdbManager extends EventEmitter {
     }
   }
 
-  // Opens the camera page in the phone's browser so nobody has to type the address.
   // One-time automatic download of adb (no admin rights; lands in ./platform-tools).
   startInstall() {
     this.installing = true;
@@ -225,6 +224,7 @@ class AdbManager extends EventEmitter {
       });
   }
 
+  // Opens the camera page in the phone's browser so nobody has to type the address.
   // Waits briefly first: a camera page that is already open on the phone reconnects by itself,
   // and then we don't open a second tab.
   async openCameraPage(serial) {

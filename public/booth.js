@@ -1,47 +1,49 @@
-// Kiju PhotoBooth — Core Engine v2.1 (Cinematic Manual Per-Shot Retake/Continue + 18 Filters + 8 Strip Templates)
+// Kiju PhotoBooth: capture session, strip and GIF output, phone and webcam sources.
 const hiddenVideo = document.getElementById('hiddenVideo');
 const previewCanvas = document.getElementById('previewCanvas');
 const pCtx = previewCanvas.getContext('2d', { willReadFrequently: true });
 
-const appShell = document.getElementById('appShell');
 const splashScreen = document.getElementById('splashScreen');
-const stageEl = document.getElementById('stageEl');
-const filterBox = document.getElementById('filterBox');
-const templateBox = document.getElementById('templateBox');
+const splashInfo = document.getElementById('splashInfo');
+const themeBtn = document.getElementById('themeBtn');
 
 const emptyState = document.getElementById('emptyState');
+const emptyTitle = document.getElementById('emptyTitle');
+const emptyHint = document.getElementById('emptyHint');
+const emptySourceBtn = document.getElementById('emptySourceBtn');
 const camPill = document.getElementById('camPill');
 const camStatus = document.getElementById('camStatus');
 const sourceBtn = document.getElementById('sourceBtn');
+const mirrorBtn = document.getElementById('mirrorBtn');
+const startBtn = document.getElementById('startBtn');
+const startLabel = document.getElementById('startLabel');
+const templatePreview = document.getElementById('templatePreview');
 
-const shotDecisionOverlay = document.getElementById('shotDecisionOverlay');
-const decisionImg = document.getElementById('decisionImg');
-const decisionTag = document.getElementById('decisionTag');
-const keepShotLabel = document.getElementById('keepShotLabel');
-
-const countdownOverlay = document.getElementById('countdownOverlay');
-const countdownNum = document.getElementById('countdownNum');
-const countdownSub = document.getElementById('countdownSub');
+const lamps = document.getElementById('lamps');
+const shotLabel = document.getElementById('shotLabel');
 const flashOverlay = document.getElementById('flashOverlay');
-const reviewOverlay = document.getElementById('reviewOverlay');
+const decisionImg = document.getElementById('decisionImg');
+const keepShotLabel = document.getElementById('keepShotLabel');
+const filterLabel = document.getElementById('filterLabel');
+const stuckLayer = document.getElementById('stuckLayer');
+const trayButtons = document.getElementById('trayButtons');
+const peelBtn = document.getElementById('peelBtn');
+
 const stripPreview = document.getElementById('stripPreview');
 const gifPreview = document.getElementById('gifPreview');
-const saveStatus = document.getElementById('saveStatus');
-const shotThumbs = document.getElementById('shotThumbs');
-const progressLabel = document.getElementById('progressLabel');
-const startBtn = document.getElementById('startBtn');
 const gifStatus = document.getElementById('gifStatus');
-const emptyHint = document.getElementById('emptyHint');
-const processErrorOverlay = document.getElementById('processErrorOverlay');
+const saveStatus = document.getElementById('saveStatus');
 const processErrorMsg = document.getElementById('processErrorMsg');
 const processRetryBtn = document.getElementById('processRetryBtn');
 
 // ---- Timing / connection configuration ----
 const SHUTTER_INTERVAL_MS = 5000;      // gap before every shutter click (first shot, next shot, retake)
 const COUNTDOWN_TICK_MS = 1000;        // one visible countdown number per second
-const PROCESSING_TIMEOUT_MS = 30000;   // hard cap for "DEVELOPING STRIP & GIF"
+const PROCESSING_TIMEOUT_MS = 30000;   // hard cap for making the strip and GIF
 const GIF_TIMEOUT_MS = 20000;          // GIF encoder cap (strip is still shown if the GIF fails)
 const SAVE_TIMEOUT_MS = 15000;
+const SPLASH_MS = 800;
+const PREVIEW_REFRESH_MS = 400;        // how often the little strip repeats the live picture
 const CAMERA_RECOVERY_TIMEOUT_MS = 15000; // wait this long for a dropped camera mid-session
 const WS_RECONNECT_BASE_MS = 1000;
 const WS_RECONNECT_MAX_MS = 8000;
@@ -56,6 +58,8 @@ let shotCount = 4;
 let filterIndex = 0;
 let templateIndex = 0;
 let capturedCanvases = [];
+let stuck = [];                // stickers on the photo being decided, bottom one first
+let stripStuck = [];           // stickers beside or on the finished strip
 let cameraReady = false;
 let pendingDecisionResolver = null;
 let currentSessionId = '';     // output file name for this session (re-saves overwrite it)
@@ -74,9 +78,10 @@ let frameDecoding = false;
 let lastFrameAt = 0;
 let usingFrameStream = false;
 
-// 18 Live Webcam Toy-Style Filters
+// Live filters: the drawn ones from effects.js, then 17 colour looks
 const FILTERS = [
   { name: 'Normal', css: 'none' },
+  ...Effects.LIST,
   { name: 'Noir B&W', css: 'grayscale(100%) contrast(1.25)' },
   { name: 'Kodak Gold', css: 'sepia(0.26) saturate(1.42) contrast(1.08) brightness(1.04)' },
   { name: 'Warm 90s', css: 'sepia(0.32) contrast(1.06) saturate(1.25) brightness(1.02)' },
@@ -98,14 +103,14 @@ const FILTERS = [
 
 // 8 Built-In Strip Templates (+ custom PNGs from /api/overlays)
 const TEMPLATES = [
-  { id: 'classic-white', name: 'Classic White Strip', bg: '#F5F3FF', ink: '#140E28', accent: '#6C3CE9', layout: 'vertical' },
-  { id: 'obsidian-violet', name: 'Obsidian Violet', bg: '#0D0A1A', ink: '#F5F3FF', accent: '#9B6BFF', layout: 'vertical' },
-  { id: 'film-roll', name: '35mm Film Roll', bg: '#111114', ink: '#F5F3FF', accent: '#F59E0B', layout: 'film' },
-  { id: 'polaroid-cream', name: 'Polaroid Cream', bg: '#F7F2E8', ink: '#231F20', accent: '#9B6BFF', layout: 'vertical' },
-  { id: 'lavender-editorial', name: 'Lavender Editorial', bg: '#EDE9FE', ink: '#1E1B4B', accent: '#6C3CE9', layout: 'vertical' },
-  { id: 'electric-plum', name: 'Electric Plum', bg: '#1A0E36', ink: '#FFFFFF', accent: '#C4B5FD', layout: 'vertical' },
-  { id: 'rose-blush', name: 'Soft Blush Frame', bg: '#FDF2F8', ink: '#3B0764', accent: '#DB2777', layout: 'vertical' },
-  { id: 'grid-cut', name: '2x2 Grid Cut', bg: '#F5F3FF', ink: '#140E28', accent: '#6C3CE9', layout: 'grid' }
+  { id: 'classic-white', name: 'Classic White', bg: '#FFFFFF', ink: '#00003D', accent: '#0033FF', layout: 'vertical' },
+  { id: 'obsidian-violet', name: 'Navy & Violet', bg: '#00003D', ink: '#F2E6EE', accent: '#977DFF', layout: 'vertical' },
+  { id: 'film-roll', name: '35mm Film', bg: '#111114', ink: '#F5F3FF', accent: '#F59E0B', layout: 'film' },
+  { id: 'polaroid-cream', name: 'Polaroid Cream', bg: '#F7F2E8', ink: '#231F20', accent: '#7040D8', layout: 'vertical' },
+  { id: 'lavender-editorial', name: 'Lavender Editorial', bg: '#977DFF', ink: '#00003D', accent: '#00003D', layout: 'vertical' },
+  { id: 'electric-plum', name: 'Electric Blue', bg: '#0033FF', ink: '#FFFFFF', accent: '#FFCCF2', layout: 'vertical' },
+  { id: 'rose-blush', name: 'Soft Blush', bg: '#FFCCF2', ink: '#00003D', accent: '#0600AB', layout: 'vertical' },
+  { id: 'grid-cut', name: '2×2 Grid', bg: '#F2E6EE', ink: '#00003D', accent: '#0033FF', layout: 'grid', paper: 'sheet' }
 ];
 
 const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -125,15 +130,6 @@ function playBeep(freq = 660, dur = 0.09) {
   } catch {}
 }
 
-function flashKeyboardGlow(el) {
-  if (!el) return;
-  el.style.setProperty('--mx', '50%');
-  el.style.setProperty('--my', '50%');
-  el.classList.add('keyboard-glow');
-  clearTimeout(el._glowTimer);
-  el._glowTimer = setTimeout(() => el.classList.remove('keyboard-glow'), 420);
-}
-
 async function loadCustomOverlays() {
   try {
     const res = await fetch('/api/overlays');
@@ -144,9 +140,9 @@ async function loadCustomOverlays() {
       TEMPLATES.push({
         id: ov.id,
         name: ov.name,
-        bg: '#0D0A1A',
-        ink: '#F5F3FF',
-        accent: '#9B6BFF',
+        bg: '#00003D',
+        ink: '#F2E6EE',
+        accent: '#977DFF',
         layout: 'vertical',
         overlayImg: img
       });
@@ -163,153 +159,363 @@ async function loadPictureTemplates() {
   if (list.length) updateSelectorsUI();
 }
 
-// A template fits a session when it is a drawn layout (any count) or has exactly that many slots.
-function templateFits(tpl, n) {
-  return tpl.layout !== 'picture' || tpl.slotCount === n;
-}
+// A keychain is one plain photo, printed eight times on the paper to cut out. It takes no strip design.
+const KEYCHAIN = { id: 'keychain', name: 'Keychain', layout: 'keychain', paper: 'keychain' };
+let keychain = false;
+const chosenTemplate = () => (keychain ? KEYCHAIN : TEMPLATES[templateIndex]);
+const photoCount = () => (keychain ? 1 : shotCount);
+const MAX_SHOTS = 10;
 
 function updateSelectorsUI() {
   document.getElementById('filterName').textContent = FILTERS[filterIndex].name;
-  document.getElementById('filterIdx').textContent = `${filterIndex + 1} / ${FILTERS.length}`;
+  document.getElementById('filterIdx').textContent = filterNote();
   document.getElementById('templateName').textContent = TEMPLATES[templateIndex].name;
-  document.getElementById('templateIdx').textContent = `${templateIndex + 1} / ${TEMPLATES.length}`;
-  const reviewName = document.getElementById('reviewTemplateName');
-  if (reviewName) reviewName.textContent = `${TEMPLATES[templateIndex].name}  ·  ${templateIndex + 1} / ${TEMPLATES.length}`;
+  document.getElementById('templateIdx').textContent = templateNote();
+  document.getElementById('reviewTemplateName').textContent = TEMPLATES[templateIndex].name;
+  document.getElementById('reviewTemplateIdx').textContent = templateNote();
   drawTemplatePreview();
 
-  document.querySelectorAll('.seg-btn').forEach(btn => {
-    btn.classList.toggle('active', Number(btn.dataset.shots) === shotCount);
-  });
-  renderThumbSlots();
+  const n = photoCount();
+  document.getElementById('countValue').textContent = n;
+  document.getElementById('countNote').textContent = keychain ? 'photo, 8 copies' : n === 1 ? 'photo' : 'photos';
+  document.getElementById('fewerBtn').disabled = n === 1;
+  document.getElementById('moreBtn').disabled = keychain || n === MAX_SHOTS;
+  document.getElementById('stripBtn').setAttribute('aria-pressed', String(!keychain));
+  document.getElementById('keychainBtn').setAttribute('aria-pressed', String(keychain));
+  document.body.dataset.product = keychain ? 'keychain' : 'strip';
+}
+
+const paperOf = (tpl) => StripTemplates.PAPER[tpl.paper || 'strip'];
+const templateNote = () => `${templateIndex + 1} of ${TEMPLATES.length}, ${paperOf(TEMPLATES[templateIndex]).name}`;
+
+function filterNote() {
+  if (FILTERS[filterIndex].face && Effects.state === 'loading') return 'Loading…';
+  if (FILTERS[filterIndex].face && Effects.state === 'failed') return 'Not available';
+  return `${filterIndex + 1} of ${FILTERS.length}`;
+}
+
+// The filter, the design and the mirror can also be changed between two photos. A photo that is
+// already taken keeps its filter: the change is for the next one, or for a retake.
+const canAdjust = () => ['IDLE', 'COUNTDOWN', 'SHOT_DECISION'].includes(fsmState);
+let restartCountdown = null; // set while a countdown runs
+let peekTimer = null;
+
+// During a session: count down from the start again, so there is time to look at the change, and show
+// the little strip for a moment (Curtain call hides it while guests pose).
+function adjusted() {
+  if (fsmState === 'IDLE' || !canAdjust()) return;
+  if (restartCountdown) restartCountdown();
+  document.body.dataset.peek = 'true';
+  clearTimeout(peekTimer);
+  peekTimer = setTimeout(() => { delete document.body.dataset.peek; }, 2500);
 }
 
 function cycleFilter(dir) {
-  if (fsmState !== 'IDLE') return;
+  if (!canAdjust()) return;
   filterIndex = (filterIndex + dir + FILTERS.length) % FILTERS.length;
+  drawnFrame = null;
+  if (FILTERS[filterIndex].face) Effects.load().then(updateSelectorsUI);
   updateSelectorsUI();
-  flashKeyboardGlow(filterBox);
+  adjusted();
 }
 
-// Template can be picked before a session (IDLE) and changed afterwards on the review screen.
+// Template can be picked before a session (IDLE), and changed between photos and on the review screen.
 function cycleTemplate(dir) {
-  if (fsmState !== 'IDLE' && fsmState !== 'REVIEW') return;
-  const len = TEMPLATES.length;
-  let next = templateIndex;
-  for (let step = 0; step < len; step++) {
-    next = (next + dir + len) % len;
-    // After the shoot the photo count is fixed, so skip picture templates with a different slot count.
-    if (fsmState !== 'REVIEW' || templateFits(TEMPLATES[next], capturedCanvases.length)) break;
-  }
-  templateIndex = next;
-  const tpl = TEMPLATES[templateIndex];
-  if (fsmState === 'IDLE' && tpl.layout === 'picture') shotCount = tpl.slotCount;
+  if (keychain || (!canAdjust() && fsmState !== 'REVIEW')) return;
+  templateIndex = (templateIndex + dir + TEMPLATES.length) % TEMPLATES.length;
   updateSelectorsUI();
-  flashKeyboardGlow(templateBox);
   if (fsmState === 'REVIEW') restyleStrip();
+  adjusted();
 }
 
 // Re-compose the finished strip with the newly chosen template and re-save it (same file name).
 function restyleStrip() {
   if (fsmState !== 'REVIEW' || capturedCanvases.length === 0) return;
-  let stripDataUrl;
   try {
-    stripDataUrl = buildStrip(capturedCanvases, TEMPLATES[templateIndex]);
+    const strip = composeStrip(capturedCanvases, chosenTemplate());
+    stripPreview.src = encodeStrip(strip);
+    stripStuck.forEach(s => { s.width = Stickers.stripWidth(strip.width / strip.height); Stickers.place(s); });
   } catch (err) {
     console.error('Restyle failed:', err);
-    saveStatus.textContent = 'Could not apply this template';
+    clearTimeout(restyleSaveTimer);
+    restyleSaveTimer = null;
+    saveStatus.textContent = 'This design could not be used. Pick another one.';
     return;
   }
-  stripPreview.src = stripDataUrl;
-  saveStatus.textContent = 'Template changed — saving...';
-  clearTimeout(restyleSaveTimer); // quick taps through templates only save the final pick
-  const token = sessionToken;
-  restyleSaveTimer = setTimeout(() => saveOutputs({ stripDataUrl, gifDataUrl: '' }, token), 600);
+  scheduleStripSave('Saving the new design…');
 }
 
-// Small sidebar mock-up of the chosen layout so the template choice is visible at a glance.
+// Quick taps and drags in a row only save the final result.
+function scheduleStripSave(message) {
+  saveStatus.textContent = message;
+  clearTimeout(restyleSaveTimer);
+  restyleSaveTimer = setTimeout(saveStripNow, 600);
+}
+
+function saveStripNow() {
+  clearTimeout(restyleSaveTimer);
+  restyleSaveTimer = null;
+  const strip = composeStrip(capturedCanvases, chosenTemplate());
+  Stickers.drawOnto(strip, stripStuck.filter(s => s.el.classList.contains('moved')));
+  saveOutputs({ printDataUrl: encodePrint(strip), gifDataUrl: '' }, sessionToken);
+}
+
+// The little strip beside the viewfinder: the chosen design with the photos taken so far.
+// During setup the empty places repeat the live picture, in a session only the next place does.
+const PREVIEW_SCALE = 4; // drawn larger than shown, CSS sets the size on screen
+let previewDrawnAt = 0;
+let pendingShot = null;  // the photo being judged
+
 function drawTemplatePreview() {
-  const cv = document.getElementById('templatePreview');
-  if (!cv) return;
-  const tpl = TEMPLATES[templateIndex];
-  if (tpl.layout === 'picture') { drawPicturePreview(cv, tpl); return; }
-  const n = shotCount;
-  const grid = tpl.layout === 'grid';
-  const rows = grid ? Math.ceil(n / 2) : n;
-  const cellW = grid ? 30 : 44, cellH = cellW * 0.75, pad = 6, gap = 4, footer = 12;
-  const w = grid ? pad * 2 + cellW * 2 + gap : pad * 2 + cellW;
-  const h = pad * 2 + rows * cellH + (rows - 1) * gap + footer;
-  const dpr = window.devicePixelRatio || 1;
-  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
-  cv.style.width = w + 'px'; cv.style.height = h + 'px';
+  previewDrawnAt = performance.now();
+  const tpl = chosenTemplate();
+  const taken = pendingShot ? [...capturedCanvases, pendingShot] : capturedCanvases;
+  const live = (i) => cameraReady && (fsmState === 'IDLE' || (canAdjust() && i === taken.length));
+  const photo = (i) => taken[i] || (live(i) ? previewCanvas : null);
+  if (tpl.layout === 'picture') { drawPicturePreview(templatePreview, tpl, photo); return; }
+  const ctx = previewContext(templatePreview, paperOf(tpl));
+  if (keychain) paintKeychain(ctx, photo(0));
+  else paintDrawn(ctx, tpl, shotCount, photo);
+}
+
+// Sizes the little strip for a design and lets it be drawn in the design's own pixels.
+function previewContext(cv, { w, h }) {
+  const k = Math.min(104 / w, 170 / h) * PREVIEW_SCALE;
+  cv.width = Math.round(w * k);
+  cv.height = Math.round(h * k);
   const ctx = cv.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = tpl.bg;
-  ctx.fillRect(0, 0, w, h);
-  if (tpl.layout === 'film') {
-    ctx.fillStyle = 'rgba(245,243,255,0.3)';
-    for (let y = 4; y < h - 4; y += 7) { ctx.fillRect(1.5, y, 3, 3); ctx.fillRect(w - 4.5, y, 3, 3); }
-  }
-  ctx.fillStyle = tpl.accent;
-  for (let i = 0; i < n; i++) {
-    const col = grid ? i % 2 : 0, row = grid ? Math.floor(i / 2) : i;
-    const lonely = grid && n % 2 === 1 && i === n - 1;
-    const x = lonely ? (w - cellW) / 2 : pad + col * (cellW + gap);
-    ctx.globalAlpha = 0.55;
-    ctx.fillRect(x, pad + row * (cellH + gap), cellW, cellH);
-  }
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = tpl.ink;
-  ctx.fillRect(w / 2 - 8, h - footer / 2 - 1.5, 16, 3);
+  ctx.scale(k, k);
+  return ctx;
 }
 
-// Mini picture template: the design itself, with numbered tinted slots behind the cut-outs.
-function drawPicturePreview(cv, tpl) {
-  const maxW = 104, maxH = 150;
-  const k = Math.min(maxW / tpl.width, maxH / tpl.height);
-  const w = Math.round(tpl.width * k), h = Math.round(tpl.height * k);
-  const dpr = window.devicePixelRatio || 1;
-  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
-  cv.style.width = w + 'px'; cv.style.height = h + 'px';
-  const ctx = cv.getContext('2d');
-  ctx.setTransform(dpr * k, 0, 0, dpr * k, 0, 0);
-  ctx.clearRect(0, 0, tpl.width, tpl.height);
-  ctx.fillStyle = 'rgba(155,107,255,0.45)';
-  tpl.slots.forEach(r => ctx.fillRect(r.x, r.y, r.w, r.h));
-  ctx.drawImage(tpl.frame, 0, 0);
+// Picture template: the photos behind the cut-outs of the design.
+function drawPicturePreview(cv, tpl, photo) {
+  const ctx = previewContext(cv, { w: tpl.width, h: tpl.height });
+  ctx.fillStyle = tpl.margin;
+  ctx.fillRect(0, 0, tpl.width, tpl.height);
+  StripTemplates.layout(tpl, shotCount).forEach(c => {
+    ctx.fillStyle = 'rgba(151,125,255,0.45)';
+    ctx.fillRect(c.x, c.y, c.w, c.h);
+    if (photo(c.photo)) drawPhotoInCell(ctx, photo(c.photo), c.x, c.y, c.w, c.h);
+  });
+  ctx.drawImage(tpl.frame, tpl.art.x, tpl.art.y, tpl.art.w, tpl.art.h);
 }
 
-function renderThumbSlots() {
-  progressLabel.textContent = `${capturedCanvases.length} / ${shotCount} Photos`;
-  shotThumbs.innerHTML = '';
-  for (let i = 0; i < shotCount; i++) {
-    const div = document.createElement('div');
-    div.className = 'thumb-slot' + (capturedCanvases[i] ? ' filled' : '');
-    div.style.aspectRatio = String(shotAspect(i)); // same shape as the photo it will hold
-    if (capturedCanvases[i]) {
-      const img = document.createElement('img');
-      img.src = capturedCanvases[i].toDataURL('image/jpeg', 0.72);
-      div.appendChild(img);
-    } else {
-      div.textContent = i + 1;
-    }
-    shotThumbs.appendChild(div);
-  }
-}
-
+// The strip design stays when the number of photos changes.
 function setShotCount(n) {
-  if (fsmState !== 'IDLE') return;
-  shotCount = n;
-  // A picture template with a different number of slots can't hold this many photos.
-  if (!templateFits(TEMPLATES[templateIndex], n)) templateIndex = 0;
+  if (fsmState !== 'IDLE' || keychain) return;
+  shotCount = Math.min(MAX_SHOTS, Math.max(1, n));
   updateSelectorsUI();
+}
+
+function setKeychain(on) {
+  if (fsmState !== 'IDLE') return;
+  keychain = on;
+  updateSelectorsUI();
+}
+
+// What is on screen follows from the session state and the camera alone.
+function syncActions() {
+  const idle = fsmState === 'IDLE';
+  document.body.dataset.state = fsmState;
+  document.body.dataset.live = String(cameraReady);
+  document.querySelectorAll('[data-show]').forEach(el => {
+    el.hidden = !el.dataset.show.split(' ').includes(fsmState);
+  });
+  emptyState.hidden = cameraReady || !(idle || fsmState === 'COUNTDOWN');
+  emptySourceBtn.hidden = !idle;
+  sourceBtn.hidden = !cameraReady; // without a picture the viewfinder shows this button instead
+  startBtn.disabled = idle && !cameraReady;
+  startLabel.textContent = fsmState === 'REVIEW' ? 'New session' : 'Start';
+  // While a photo is being judged, the picker is about the photo after it.
+  filterLabel.textContent = fsmState !== 'SHOT_DECISION' ? 'Filter' : capturedCanvases.length + 1 < photoCount() ? 'Filter, next photo' : 'Filter, for a retake';
+}
+
+function setState(next) {
+  fsmState = next;
+  syncActions();
+  drawTemplatePreview();
+}
+
+function toggleMirror() {
+  if (!canAdjust()) return;
+  mirror = !mirror;
+  mirrorBtn.setAttribute('aria-pressed', String(mirror));
+  mirrorBtn.textContent = mirror ? 'Mirror on' : 'Mirror off';
+  drawnFrame = null;
+  adjusted();
+}
+
+// ---------------- Themes ----------------
+const THEME_NAMES = { curtain: 'Curtain call', stickers: 'Sticker club' };
+const currentTheme = () => document.documentElement.dataset.theme;
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  const other = THEME_NAMES[theme === 'curtain' ? 'stickers' : 'curtain'];
+  themeBtn.title = `Switch to ${other} (T)`;
+  themeBtn.setAttribute('aria-label', `Theme: ${THEME_NAMES[theme]}. Switch to ${other}`);
+  wsSend({ type: 'theme', theme }); // the phone page wears the same theme
+}
+
+// Locked during a session, because only Sticker club shows the sticker tray.
+function toggleTheme() {
+  if (fsmState !== 'IDLE' && fsmState !== 'REVIEW') return;
+  const next = currentTheme() === 'curtain' ? 'stickers' : 'curtain';
+  applyTheme(next);
+  try { localStorage.setItem('kiju-theme', next); } catch {}
+}
+
+// ---------------- Stickers ----------------
+const deciding = () => !!pendingDecisionResolver;
+const photoBox = stuckLayer.parentElement;
+
+function syncTray() {
+  trayButtons.querySelectorAll('button').forEach(b => { b.disabled = stuck.length >= Stickers.MAX; });
+  peelBtn.disabled = stuck.length === 0;
+}
+
+function clearStickers() {
+  stuck = [];
+  stuckLayer.replaceChildren();
+  syncTray();
+}
+
+// `spot` is where it was dropped; a tapped sticker takes the next free place.
+function addSticker(name, spot = Stickers.freePlace(stuck)) {
+  if (!deciding() || stuck.length >= Stickers.MAX) return;
+  const s = { name, ...spot, width: Stickers.photoWidth(previewCanvas.width / previewCanvas.height) };
+  stuck.push(s);
+  stuckLayer.append(Stickers.place(s));
+  Stickers.makeDraggable(s, photoBox, {
+    canDrag: deciding,
+    onGrab: () => raise(s),
+    onDrop: () => { if (s.x < 0 || s.x > 1 || s.y < 0 || s.y > 1) removeSticker(s); }
+  });
+  raise(s);
+  syncTray();
+}
+
+// The list order is the order on screen and in the saved photo.
+function raise(s) {
+  stuck = [...stuck.filter(other => other !== s), s];
+  stuck.forEach((other, i) => { other.el.style.zIndex = i; });
+}
+
+function removeSticker(s) {
+  if (!s || !deciding()) return;
+  stuck = stuck.filter(other => other !== s);
+  s.el.remove();
+  syncTray();
+}
+
+function peelSticker() {
+  removeSticker(stuck[stuck.length - 1]);
+}
+
+function buildTray() {
+  Stickers.LIST.forEach(({ name, img }) => {
+    const btn = document.createElement('button');
+    btn.className = 'btn sticker';
+    btn.setAttribute('aria-label', `Add ${name} sticker`);
+    const icon = img.cloneNode();
+    icon.draggable = false;
+    icon.alt = '';
+    btn.append(icon);
+    dragFromTray(btn, name, img);
+    trayButtons.append(btn);
+  });
+}
+
+// A tap puts the sticker on the next free place. A drag carries it to where the guest lets go.
+function dragFromTray(btn, name, img) {
+  let dragged = false;
+  btn.addEventListener('click', () => { if (!dragged) addSticker(name); dragged = false; });
+  btn.addEventListener('pointerdown', (e) => {
+    dragged = false;
+    if (e.button !== 0 || btn.disabled) return;
+    btn.setPointerCapture(e.pointerId);
+    const { deg } = Stickers.freePlace(stuck);
+    let ghost = null;
+    const move = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      if (!ghost && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) > 8 && deciding()) {
+        dragged = true;
+        ghost = img.cloneNode();
+        ghost.className = 'sticker-ghost';
+        ghost.style.width = `${Stickers.photoWidth(previewCanvas.width / previewCanvas.height) * photoBox.offsetWidth}px`;
+        ghost.style.transform = `translate(-50%, -50%) rotate(${deg}deg)`;
+        document.body.append(ghost);
+      }
+      if (ghost) { ghost.style.left = `${ev.clientX}px`; ghost.style.top = `${ev.clientY}px`; }
+    };
+    const end = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      btn.removeEventListener('pointermove', move);
+      btn.removeEventListener('pointerup', end);
+      btn.removeEventListener('pointercancel', end);
+      if (!ghost) return;
+      ghost.remove();
+      const box = photoBox.getBoundingClientRect();
+      const x = (ev.clientX - box.left) / box.width, y = (ev.clientY - box.top) / box.height;
+      if (ev.type === 'pointerup' && x >= 0 && x <= 1 && y >= 0 && y <= 1) addSticker(name, { x, y, deg });
+    };
+    btn.addEventListener('pointermove', move);
+    btn.addEventListener('pointerup', end);
+    btn.addEventListener('pointercancel', end);
+  });
+}
+
+// Three loose stickers around the finished strip. One that a guest moves is saved with the strip.
+function layStripStickers(aspect) {
+  stripStuck.forEach(s => s.el.remove());
+  stripStuck = [
+    { name: 'heart', x: -0.02, y: 0.03, deg: -14 },
+    { name: 'cat', x: 1.1, y: 0.42, deg: 6 },
+    { name: 'star', x: -0.1, y: 0.8, deg: -8 }
+  ];
+  const box = stripPreview.parentElement;
+  stripStuck.forEach(s => {
+    s.width = Stickers.stripWidth(aspect);
+    box.append(Stickers.place(s));
+    Stickers.makeDraggable(s, box, {
+      canDrag: () => fsmState === 'REVIEW',
+      onDrop: () => stripStickerMoved(s)
+    });
+  });
+}
+
+function stripStickerMoved(s) {
+  s.el.classList.add('moved');
+  stripStuck = [...stripStuck.filter(other => other !== s), s];
+  stripStuck.forEach((other, i) => { other.el.style.zIndex = i; });
+  scheduleStripSave('Saving the sticker…');
+}
+
+// Arrow keys nudge the sticker that has the focus, Delete takes it off. True when the key was used.
+function stickerKey(e) {
+  const s = [...stuck, ...stripStuck].find(other => other.el === document.activeElement);
+  if (!s) return false;
+  const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.code];
+  const onPhoto = stuck.includes(s);
+  if (step) {
+    s.x = Math.min(1, Math.max(0, s.x + step[0] * 0.02));
+    s.y = Math.min(1, Math.max(0, s.y + step[1] * 0.02));
+    Stickers.place(s);
+    if (!onPhoto) stripStickerMoved(s);
+    return true;
+  }
+  if (onPhoto && (e.code === 'Delete' || e.code === 'Backspace')) { removeSticker(s); return true; }
+  return false;
 }
 
 function setCameraUI(live, text, hint) {
   cameraReady = live;
   camPill.classList.toggle('live', live);
   camStatus.textContent = text;
-  emptyState.classList.toggle('hidden', live);
-  if (emptyHint) emptyHint.textContent = live ? '' : (hint || '');
+  emptyTitle.textContent = text;
+  emptyHint.textContent = live ? '' : (hint || '');
+  syncActions();
 }
 
 // The live source is either the <video> (WebRTC / webcam) or the latest phone JPEG frame.
@@ -347,20 +553,31 @@ function drawCroppedVideo(ctx, video, destW, destH, applyMirror, filterCss) {
   ctx.restore();
 }
 
+let drawnFrame = null; // the camera frame a face filter was last drawn on
+
 function renderLoop() {
   // Fallback stream watchdog: phone stopped sending frames (screen locked, cable pulled, tab hidden)
   if (sourceMode === 'phone' && usingFrameStream && cameraReady && performance.now() - lastFrameAt > FRAME_STALL_MS) {
-    setCameraUI(false, 'Phone Paused', 'Keep the camera page open and the phone screen on.');
+    setCameraUI(false, 'Phone paused', 'Keep the camera page open and the phone screen on.');
   }
   // The viewfinder has the exact shape of the next photo, so what guests see is what gets saved.
+  // It waits while a photo is being judged: that one keeps its shape when the design changes.
   const a = shotAspect(nextShotIndex());
   const vw = Math.round(LIVE_HEIGHT * a);
-  if (previewCanvas.width !== vw || previewCanvas.height !== LIVE_HEIGHT) {
+  if (fsmState !== 'SHOT_DECISION' && (previewCanvas.width !== vw || previewCanvas.height !== LIVE_HEIGHT)) {
     previewCanvas.width = vw;
+    drawnFrame = null;
     previewCanvas.height = LIVE_HEIGHT;
+    document.documentElement.style.setProperty('--aspect', a);
   }
-  if (cameraReady && isSourceReady()) {
+  // Finding faces takes time, so with a face filter each camera frame is drawn only once.
+  const frame = usingFrameStream ? frameBitmap : hiddenVideo.currentTime;
+  const seen = FILTERS[filterIndex].face && Effects.state === 'ready' && frame === drawnFrame;
+  if (cameraReady && isSourceReady() && !seen) {
+    drawnFrame = frame;
     drawCroppedVideo(pCtx, activeSource(), previewCanvas.width, previewCanvas.height, mirror, FILTERS[filterIndex].css);
+    if (fsmState !== 'REVIEW') Effects.apply(pCtx, FILTERS[filterIndex], true); // there the strip covers the picture
+    if (canAdjust() && performance.now() - previewDrawnAt > PREVIEW_REFRESH_MS) drawTemplatePreview();
   }
   requestAnimationFrame(renderLoop);
 }
@@ -368,20 +585,19 @@ function renderLoop() {
 // ---------------- Photo shape ----------------
 const LIVE_HEIGHT = 720;
 const SHOT_PIXELS = 1280 * 960; // every shot has about this many pixels, whatever its shape
-const BUILTIN_ASPECT = 4 / 3;   // the drawn strips use 4:3 cells
 
 // Width / height of photo `i` for the chosen template: the shape of its slot.
 function shotAspect(i) {
-  const tpl = TEMPLATES[templateIndex];
-  if (tpl && tpl.layout === 'picture' && typeof StripTemplates !== 'undefined') {
-    return StripTemplates.photoAspect(tpl, Math.min(i, tpl.slotCount - 1));
-  }
-  return BUILTIN_ASPECT;
+  const tpl = chosenTemplate();
+  if (keychain) return paperOf(tpl).w / paperOf(tpl).h;
+  const cells = tpl.layout === 'picture' ? StripTemplates.layout(tpl, shotCount) : drawnLayout(tpl, shotCount).cells;
+  const cell = cells.find(c => c.photo === i) || cells[0];
+  return cell.w / cell.h;
 }
 
 // The photo the camera takes next (a retake replaces the same one).
 function nextShotIndex() {
-  return Math.min(capturedCanvases.length, Math.max(0, shotCount - 1));
+  return Math.min(capturedCanvases.length, photoCount() - 1);
 }
 
 // Draw a photo into a cell, filling it and cropping only what can't fit (never stretching).
@@ -393,22 +609,22 @@ function drawPhotoInCell(ctx, shot, x, y, w, h) {
 
 // ---------------- Phone connection (WebSocket signaling + WebRTC, USB frame-stream fallback) ----------------
 const CAMERA_URL = `http://localhost:${location.port || 80}/camera`;
-const PHONE_HINT_WAITING = `Plug in the phone over USB and open ${CAMERA_URL} on it, or press C to use the laptop webcam.`;
+const PHONE_HINT_WAITING = `Plug in the phone over USB and open ${CAMERA_URL} on it.`;
 // Plain-language guidance per USB link state (reported by the server's ADB manager).
 const USB_HINTS = {
-  'installing': ['Setting Up USB...', 'First run on this laptop: downloading the USB phone tool from Google (about 8 MB, one time only). Keep the internet on; this takes under a minute.'],
-  'no-adb': ['USB Setup Needed', 'The USB phone tool could not be downloaded yet. Connect this laptop to the internet; it retries every minute. Press C to use the webcam meanwhile.'],
-  'no-device': ['Waiting for Phone', 'No phone found on USB. Use a data cable (not charge-only), turn on USB debugging in Developer options, and set the phone\'s USB mode to "File transfer".'],
-  'unauthorized': ['Allow on Phone', 'Unlock the phone and tap "Allow" on the USB debugging prompt (tick "Always allow").'],
-  'offline': ['Reconnecting...', 'The phone\'s USB link is offline. Unplug and replug the cable.'],
-  'error': ['Connection Failed', 'The USB link could not be set up. Replug the cable; it retries automatically.'],
-  'ready': ['Waiting for Phone', `Phone found on USB. The camera page opens on the phone by itself; tap "Allow" for the camera. If it doesn't, open ${CAMERA_URL} on the phone.`]
+  'installing': ['Setting up USB…', 'First start on this laptop: downloading the USB phone tool from Google (about 8 MB, one time only). Keep the internet on. It takes under a minute.'],
+  'no-adb': ['USB setup needed', 'The USB phone tool is missing. Connect this laptop to the internet and the booth downloads it.'],
+  'no-device': ['Waiting for the phone', 'No phone found on USB. Use a data cable (not charge-only), turn on USB debugging in Developer options, and set the phone\'s USB mode to "File transfer".'],
+  'unauthorized': ['Allow USB debugging', 'Unlock the phone and tap "Allow" on the USB debugging prompt (tick "Always allow").'],
+  'offline': ['Reconnecting…', 'The phone\'s USB link is offline. Unplug the cable and plug it back in.'],
+  'error': ['Connection failed', 'The USB link could not be set up. Unplug the cable and plug it back in. The booth keeps trying.'],
+  'ready': ['Waiting for the phone', `Phone found on USB. The camera page opens on the phone by itself. Tap "Allow" for the camera. If it doesn't, open ${CAMERA_URL} on the phone.`]
 };
 let usbState = null;
 
 // "Waiting" screen that reflects the real USB situation instead of a generic message.
 function showPhoneWaiting() {
-  const [label, hint] = USB_HINTS[usbState] || ['Waiting for Phone', PHONE_HINT_WAITING];
+  const [label, hint] = USB_HINTS[usbState] || ['Waiting for the phone', PHONE_HINT_WAITING];
   setCameraUI(false, label, hint);
 }
 const PHONE_HINT_SERVER = 'Cannot reach the booth server. Make sure the Kiju PhotoBooth launcher window is still open.';
@@ -444,7 +660,7 @@ function teardownPhoneMedia() {
 // Ask the phone for a fresh stream: WebRTC first, USB frame stream if no video arrives in time.
 function requestPhoneStream() {
   teardownPhoneMedia();
-  setCameraUI(false, 'Phone Found — Connecting...', 'Connecting to the phone camera...');
+  setCameraUI(false, 'Phone found, connecting…', 'Waiting for the first picture from the phone.');
   wsSend({ type: 'request-offer' });
   rtcTimer = setTimeout(() => {
     if (sourceMode === 'phone' && !cameraReady) startFrameFallback();
@@ -455,10 +671,10 @@ function startFrameFallback() {
   teardownRtc();
   if (sourceMode !== 'phone') return;
   wsSend({ type: 'request-frames', fps: FRAME_STREAM_FPS });
-  setCameraUI(false, 'Phone Found — Connecting...', 'Switching to the USB stream...');
+  setCameraUI(false, 'Phone found, connecting…', 'Switching to the USB stream.');
   rtcTimer = setTimeout(() => {
     if (sourceMode === 'phone' && !cameraReady) {
-      setCameraUI(false, 'Phone Camera Off', 'The phone is connected but sends no picture. Allow camera access on the phone and keep the camera page open.');
+      setCameraUI(false, 'Phone camera off', 'The phone is connected but sends no picture. Allow camera access on the phone and keep the camera page open.');
     }
   }, RTC_CONNECT_TIMEOUT_MS);
 }
@@ -473,7 +689,7 @@ async function handleRtcOffer(sdp) {
     teardownFrameStream();
     hiddenVideo.srcObject = e.streams[0];
     hiddenVideo.play().catch(() => {});
-    setCameraUI(true, 'Phone USB Live');
+    setCameraUI(true, 'Phone connected');
   };
   peer.onicecandidate = (e) => {
     if (e.candidate) wsSend({ type: 'ice', candidate: e.candidate });
@@ -481,8 +697,8 @@ async function handleRtcOffer(sdp) {
   peer.onconnectionstatechange = () => {
     if (pc !== peer) return;
     if (peer.connectionState === 'failed') startFrameFallback();
-    else if (peer.connectionState === 'disconnected') setCameraUI(false, 'Reconnecting...', 'The phone stream dropped. Reconnecting...');
-    else if (peer.connectionState === 'connected' && isSourceReady()) setCameraUI(true, 'Phone USB Live');
+    else if (peer.connectionState === 'disconnected') setCameraUI(false, 'Reconnecting…', 'The phone stream dropped.');
+    else if (peer.connectionState === 'connected' && isSourceReady()) setCameraUI(true, 'Phone connected');
   };
   // RTC timer stays armed: if no track/connection arrives in time we fall back.
   rtcTimer = setTimeout(() => {
@@ -513,7 +729,7 @@ async function handleFrame(blob) {
     if (frameBitmap && frameBitmap.close) frameBitmap.close();
     frameBitmap = bmp;
     lastFrameAt = performance.now();
-    if (!cameraReady) setCameraUI(true, 'Phone USB Live');
+    if (!cameraReady) setCameraUI(true, 'Phone connected');
   } catch (err) {
     console.warn('Bad phone frame skipped:', err);
   } finally {
@@ -528,7 +744,7 @@ function connectPhoneWS() {
     ws.onopen = ws.onclose = ws.onmessage = ws.onerror = null;
     try { ws.close(); } catch {}
   }
-  if (sourceMode === 'phone') setCameraUI(false, wsAttempts ? 'Reconnecting...' : 'Connecting...', PHONE_HINT_WAITING);
+  if (sourceMode === 'phone') setCameraUI(false, wsAttempts ? 'Reconnecting…' : 'Connecting…', PHONE_HINT_WAITING);
 
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const sock = new WebSocket(`${proto}//${location.host}/ws`);
@@ -554,6 +770,7 @@ function connectPhoneWS() {
       return;
     }
     if (msg.type === 'camera-online') {
+      wsSend({ type: 'theme', theme: currentTheme() });
       if (sourceMode === 'phone') requestPhoneStream();
       else wsSend({ type: 'stop-frames' });
       return;
@@ -581,41 +798,62 @@ function connectPhoneWS() {
     teardownPhoneMedia();
     if (ev.code === 4001) {
       // The booth was opened in another tab/window; that one now owns the phone.
-      setCameraUI(false, 'Opened Elsewhere', 'The booth is open in another tab or window. Close this one, or reload it to use it here.');
+      setCameraUI(false, 'Booth open elsewhere', 'The booth is open in another tab or window. Close this one, or reload it to use it here.');
       return;
     }
     wsAttempts++;
     if (sourceMode === 'phone') {
-      if (wsAttempts > 3) setCameraUI(false, 'Connection Failed', PHONE_HINT_SERVER + ' Retrying automatically...');
-      else setCameraUI(false, 'Reconnecting...', 'Reconnecting to the booth server...');
+      if (wsAttempts > 3) setCameraUI(false, 'Connection failed', PHONE_HINT_SERVER + ' It keeps trying.');
+      else setCameraUI(false, 'Reconnecting…', 'Reaching the booth server again.');
     }
     const delay = Math.min(WS_RECONNECT_BASE_MS * 2 ** (wsAttempts - 1), WS_RECONNECT_MAX_MS);
     wsReconnectTimer = setTimeout(connectPhoneWS, delay);
   };
 }
 
+let webcamRequest = 0; // counts attempts, so an answer that comes too late is dropped
+
 async function startLocalWebcam() {
+  const request = ++webcamRequest;
   try {
-    localStream = await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       video: { width: { ideal: 1280 }, height: { ideal: 720 } },
       audio: false
     });
-    hiddenVideo.srcObject = localStream;
+    // Switched back to the phone while the browser was still asking for permission?
+    if (request !== webcamRequest) { stream.getTracks().forEach(t => t.stop()); return; }
+    localStream = stream;
+    stream.getVideoTracks()[0].onended = () => {
+      if (localStream !== stream) return;
+      localStream = null;
+      hiddenVideo.srcObject = null;
+      setCameraUI(false, 'Webcam disconnected', 'Plug the webcam back in and the booth picks it up again.');
+    };
+    hiddenVideo.srcObject = stream;
     await hiddenVideo.play();
-    setCameraUI(true, 'PC Webcam Live');
-  } catch {
-    setCameraUI(false, 'Webcam Error', 'Allow camera access in the browser, or press C to go back to the phone.');
+    if (request === webcamRequest) setCameraUI(true, 'Webcam connected');
+  } catch (err) {
+    if (request !== webcamRequest) return;
+    console.warn('Webcam failed:', err);
+    const [title, hint] = {
+      NotFoundError: ['No webcam found', 'Plug in a webcam and the booth picks it up by itself.'],
+      NotReadableError: ['Webcam in use', 'Another app is using the webcam. Close that app, then try the webcam again.']
+    }[err.name] || ['Webcam blocked', 'Allow camera access for this page in the browser, then try the webcam again.'];
+    setCameraUI(false, title, hint);
   }
 }
 
 async function toggleCameraSource() {
   if (fsmState !== 'IDLE') return;
+  webcamRequest++;
   if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
   teardownPhoneMedia();
 
   sourceMode = sourceMode === 'phone' ? 'webcam' : 'phone';
-  sourceBtn.querySelector('span').textContent = sourceMode === 'phone' ? 'Source: Phone USB (C)' : 'Source: PC Webcam (C)';
-  setCameraUI(false, 'Switching...');
+  document.querySelectorAll('.source-label').forEach(el => {
+    el.textContent = sourceMode === 'phone' ? 'Use laptop webcam' : 'Use phone camera';
+  });
+  setCameraUI(false, 'Switching camera…');
 
   if (sourceMode === 'webcam') {
     wsSend({ type: 'stop-frames' });
@@ -627,6 +865,12 @@ async function toggleCameraSource() {
   } else {
     connectPhoneWS();
   }
+}
+
+if (navigator.mediaDevices) {
+  navigator.mediaDevices.addEventListener('devicechange', () => {
+    if (sourceMode === 'webcam' && !localStream) startLocalWebcam();
+  });
 }
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -652,54 +896,40 @@ function withTimeout(promise, ms, message, onTimeout) {
   ]).finally(() => clearTimeout(timer));
 }
 
-function showCountdownTick(text, sub) {
-  countdownSub.textContent = sub;
-  countdownNum.textContent = text;
-  countdownNum.style.animation = 'none';
-  void countdownNum.offsetWidth;
-  countdownNum.style.animation = 'countPop 0.85s cubic-bezier(0.22, 1, 0.36, 1)';
-  countdownOverlay.classList.add('active');
+// `num` lights one lamp (Curtain call) or shows as the number (Sticker club). '' leaves them dark.
+function showCountdownTick(num, label) {
+  shotLabel.textContent = label;
+  lamps.querySelectorAll('i').forEach(el => el.classList.toggle('on', el.textContent === String(num)));
 }
 
-function triggerStageFlythrough() {
-  stageEl.classList.remove('shot-flythrough');
-  void stageEl.offsetWidth;
-  stageEl.classList.add('shot-flythrough');
-  if (window.KijuFluid) window.KijuFluid.pulse(1.35, true);
+function buildLamps() {
+  for (let n = Math.ceil(SHUTTER_INTERVAL_MS / COUNTDOWN_TICK_MS); n >= 1; n--) {
+    const el = document.createElement('i');
+    el.textContent = n;
+    lamps.append(el);
+  }
 }
 
-// Cinematic Per-Shot Decision (Manual: waits indefinitely for 'keep' or 'retake')
+// Waits as long as it takes for 'keep' or 'retake' ('cancel' ends the session).
 function waitForShotDecision(dataUrl, shotNum, total) {
   return new Promise((resolve) => {
-    fsmState = 'SHOT_DECISION';
+    setState('SHOT_DECISION');
     decisionImg.src = dataUrl;
-    decisionTag.textContent = `SHOT ${shotNum} OF ${total}`;
-    keepShotLabel.textContent = shotNum === total ? 'Keep & Finish Strip' : 'Keep & Continue';
-
-    shotDecisionOverlay.classList.remove('exit-keep', 'exit-retake');
-    void shotDecisionOverlay.offsetWidth;
-    shotDecisionOverlay.classList.add('active');
+    shotLabel.textContent = `Photo ${shotNum} of ${total}`;
+    keepShotLabel.textContent = shotNum < total ? 'Keep it' : keychain ? 'Finish' : 'Make strip';
     pendingDecisionResolver = resolve;
+    clearStickers();
   });
 }
 
-async function resolveShotDecision(action) {
+function resolveShotDecision(action) {
   if (fsmState !== 'SHOT_DECISION' || !pendingDecisionResolver) return;
   const resolve = pendingDecisionResolver;
   pendingDecisionResolver = null;
 
-  if (action === 'keep') {
-    playBeep(780, 0.08);
-    shotDecisionOverlay.classList.add('exit-keep');
-    if (window.KijuFluid) window.KijuFluid.pulse(1.3, true);
-  } else if (action === 'retake') {
-    playBeep(360, 0.1);
-    shotDecisionOverlay.classList.add('exit-retake');
-    if (window.KijuFluid) window.KijuFluid.pulse(0.9, false);
-  }
+  if (action === 'keep') playBeep(780, 0.08);
+  else if (action === 'retake') playBeep(360, 0.1);
 
-  await sleep(360);
-  shotDecisionOverlay.classList.remove('active', 'exit-keep', 'exit-retake');
   resolve(action);
 }
 
@@ -709,25 +939,39 @@ function assertSession(token) {
 
 // Drift-free countdown: the shutter fires exactly durationMs after the countdown starts,
 // with one visible number per COUNTDOWN_TICK_MS (5, 4, 3, 2, 1 for 5000 ms).
+// It starts again when a guest changes something, and waits for the face tracker to load.
 async function runCountdown(durationMs, label, token) {
-  fsmState = 'COUNTDOWN';
-  const start = performance.now();
+  setState('COUNTDOWN');
   const ticks = Math.ceil(durationMs / COUNTDOWN_TICK_MS);
-  for (let n = ticks; n >= 1; n--) {
-    assertSession(token);
-    showCountdownTick(n, label);
-    playBeep(520, 0.08);
-    const target = Math.min(start + (ticks - n + 1) * COUNTDOWN_TICK_MS, start + durationMs);
-    await sleep(Math.max(0, target - performance.now()));
+  let start = performance.now();
+  let quiet = false;
+  try {
+    for (let n = ticks; n >= 1; n--) {
+      assertSession(token);
+      showCountdownTick(n, label);
+      if (!quiet) playBeep(520, 0.08);
+      quiet = false;
+      const target = Math.min(start + (ticks - n + 1) * COUNTDOWN_TICK_MS, start + durationMs);
+      const changed = await new Promise(resolve => {
+        restartCountdown = () => resolve(true);
+        setTimeout(() => resolve(false), Math.max(0, target - performance.now()));
+      });
+      if (changed || (FILTERS[filterIndex].face && Effects.state === 'loading')) {
+        start = performance.now();
+        n = ticks + 1;
+        quiet = true;
+      }
+    }
+  } finally {
+    restartCountdown = null;
   }
   assertSession(token);
-  countdownOverlay.classList.remove('active');
 }
 
 // If the camera drops mid-session, wait briefly for it to come back instead of shooting a blank frame.
 async function waitForCamera(token) {
   if (cameraReady && isSourceReady()) return;
-  showCountdownTick('…', 'CAMERA RECONNECTING');
+  showCountdownTick('', 'Waiting for the camera…');
   const deadline = performance.now() + CAMERA_RECOVERY_TIMEOUT_MS;
   while (!(cameraReady && isSourceReady())) {
     assertSession(token);
@@ -736,7 +980,6 @@ async function waitForCamera(token) {
     }
     await sleep(250);
   }
-  countdownOverlay.classList.remove('active');
 }
 
 function captureShot(index) {
@@ -748,25 +991,22 @@ function captureShot(index) {
   const sCtx = shot.getContext('2d');
   if (!sCtx) throw new Error('Could not prepare the photo canvas.');
   drawCroppedVideo(sCtx, activeSource(), shot.width, shot.height, mirror, FILTERS[filterIndex].css);
+  Effects.apply(sCtx, FILTERS[filterIndex], false);
   const previewUrl = shot.toDataURL('image/jpeg', 0.88);
   if (!previewUrl.startsWith('data:image/')) throw new Error('Could not read the camera frame.');
   return { shot, previewUrl };
 }
 
-// Capture Flow:
-// Space -> Aesthetic Splash -> 3D Flythrough -> 5s Live Preview ->
-// Shutter Click -> Cinematic Decision Screen (Waits for Keep or Retake) ->
-// If Retake: 5s Countdown & Reshoot same slot | If Keep: 5s Countdown for Next Shot -> Develop -> 3D Review
+// Space shows the splash, then every photo gets a countdown, the shutter and a keep / retake choice.
+// A retake shoots the same slot again. After the last photo the strip and GIF are made.
 async function startSession() {
   if (fsmState === 'REVIEW') { resetSession(); return; }
   if (fsmState !== 'IDLE' || !cameraReady) return;
 
-  fsmState = 'SPLASH'; // set synchronously: repeated Space/clicks are ignored from here on
+  setState('SPLASH'); // set synchronously: repeated Space/clicks are ignored from here on
   const token = ++sessionToken;
   currentSessionId = '';
-  startBtn.disabled = true;
   capturedCanvases = [];
-  renderThumbSlots();
 
   try {
     await runCaptureSequence(token);
@@ -776,102 +1016,76 @@ async function startSession() {
     if (err instanceof SessionAborted) return;
     console.error('Session failed:', err);
     showProcessError(err.message || 'Something went wrong.', false);
-  } finally {
-    if (fsmState === 'IDLE' || fsmState === 'REVIEW') startBtn.disabled = false;
   }
 }
 
 async function runCaptureSequence(token) {
-
-  // 1. Aesthetic Splash Screen
-  if (window.KijuFluid) window.KijuFluid.pulse(1.6, true);
-  appShell.classList.add('fly-out');
-  await sleep(220);
+  const total = photoCount();
+  splashInfo.textContent = `${total} ${total === 1 ? 'photo' : 'photos'}, ${SHUTTER_INTERVAL_MS / 1000} seconds each`;
   splashScreen.classList.add('visible');
   playBeep(440, 0.12);
-  await sleep(1500);
-
-  // 2. 3D Page Flythrough into Live Viewfinder
-  splashScreen.classList.add('fly-through');
-  if (window.KijuFluid) window.KijuFluid.pulse(1.8, true);
-
-  appShell.classList.remove('fly-out');
-  appShell.classList.add('fly-in-start');
-  void appShell.offsetWidth;
-  appShell.classList.remove('fly-in-start');
-
-  await sleep(620);
-  splashScreen.classList.remove('visible', 'fly-through');
+  await sleep(SPLASH_MS);
+  splashScreen.classList.remove('visible');
   assertSession(token);
 
-  // 3. Initial Live Preview Countdown (SHUTTER_INTERVAL_MS before the first shutter)
-  await runCountdown(SHUTTER_INTERVAL_MS, 'LIVE PREVIEW — STRIKE A POSE', token);
+  await runCountdown(SHUTTER_INTERVAL_MS, `Photo 1 of ${photoCount()}`, token);
 
-  // 4. Per-Shot Capture Loop with Manual Cinematic Retake / Keep Decision
   let i = 0;
-  while (i < shotCount) {
+  while (i < photoCount()) {
     // Camera dropped during the countdown? Wait for it, then give the full interval again.
     if (!(cameraReady && isSourceReady())) {
       await waitForCamera(token);
-      await runCountdown(SHUTTER_INTERVAL_MS, `GET READY — SHOT ${i + 1} OF ${shotCount}`, token);
+      await runCountdown(SHUTTER_INTERVAL_MS, `Photo ${i + 1} of ${photoCount()}`, token);
     }
 
-    // Shutter Flash + Capture
     const { shot, previewUrl } = captureShot(i);
     playBeep(1020, 0.11);
     flashOverlay.classList.add('flash');
     setTimeout(() => flashOverlay.classList.remove('flash'), 75);
-    if (window.KijuFluid) window.KijuFluid.pulse(1.35, true);
 
-    // Pause on Cinematic Decision Screen until user explicitly clicks/presses Keep or Retake
-    const decision = await waitForShotDecision(previewUrl, i + 1, shotCount);
+    pendingShot = shot;
+    const decision = await waitForShotDecision(previewUrl, i + 1, photoCount());
+    pendingShot = null;
     assertSession(token);
 
     if (decision === 'cancel') {
-      fsmState = 'IDLE';
       capturedCanvases = [];
-      startBtn.disabled = false;
-      renderThumbSlots();
+      setState('IDLE');
       return;
     }
 
     if (decision === 'retake') {
-      triggerStageFlythrough();
-      await runCountdown(SHUTTER_INTERVAL_MS, `RETAKE — SHOT ${i + 1} OF ${shotCount}`, token);
-      continue; // Reshoot exact same slot
+      await runCountdown(SHUTTER_INTERVAL_MS, `Photo ${i + 1} of ${photoCount()}`, token);
+      continue;
     }
 
-    // Decision === 'keep'
+    Stickers.drawOnto(shot, stuck);
     capturedCanvases.push(shot);
-    renderThumbSlots();
     i++;
 
-    if (i < shotCount) {
-      triggerStageFlythrough();
-      await runCountdown(SHUTTER_INTERVAL_MS, `GET READY — SHOT ${i + 1} OF ${shotCount}`, token);
+    if (i < photoCount()) {
+      await runCountdown(SHUTTER_INTERVAL_MS, `Photo ${i + 1} of ${photoCount()}`, token);
     }
   }
 }
 
-// 5. Processing & Review — always leaves the DEVELOPING screen (review or error/retry).
+// Always leaves the PROCESSING state, either to the review or to the error screen.
 async function developOutputs(token) {
-  fsmState = 'PROCESSING';
-  startBtn.disabled = true;
+  setState('PROCESSING');
   if (!currentSessionId) currentSessionId = `kiju_${Date.now()}`;
-  hideProcessError();
-  showCountdownTick('...', 'DEVELOPING STRIP & GIF');
+  showCountdownTick('', 'Making your strip and GIF…');
 
   try {
     const shots = capturedCanvases.slice();
-    if (shots.length !== shotCount || shots.some(s => !s || !s.width || !s.height)) {
+    if (shots.length !== photoCount() || shots.some(s => !s || !s.width || !s.height)) {
       throw new Error('Some photos are missing. Please start a new session.');
     }
 
     // Everything from here on is covered by the timeout safeguard.
     const result = await withTimeout(
-      nextPaint().then(() => generateOutputs(shots, TEMPLATES[templateIndex], token)),
+      nextPaint().then(() => generateOutputs(shots, chosenTemplate(), token)),
       PROCESSING_TIMEOUT_MS,
-      'Developing took too long. Your photos are still here, so you can try again.'
+      'Making the strip took too long. Your photos are still here, so you can try again.'
     );
     assertSession(token);
     showReview(result);
@@ -879,14 +1093,18 @@ async function developOutputs(token) {
   } catch (err) {
     if (err instanceof SessionAborted || token !== sessionToken) return;
     console.error('Developing failed:', err);
-    showProcessError(err.message || 'Developing failed.', capturedCanvases.length === shotCount);
+    showProcessError(err.message || 'The strip could not be made.', capturedCanvases.length === photoCount());
   }
 }
 
 async function generateOutputs(shots, tpl, token) {
-  let stripDataUrl;
+  let stripDataUrl, printDataUrl, stripAspect;
+  await stripFonts;
   try {
-    stripDataUrl = buildStrip(shots, tpl);
+    const strip = composeStrip(shots, tpl);
+    stripAspect = strip.width / strip.height;
+    stripDataUrl = encodeStrip(strip);
+    printDataUrl = encodePrint(strip);
   } catch (err) {
     console.error('Strip composition failed:', err);
     throw new Error('Could not build the photo strip.');
@@ -901,12 +1119,11 @@ async function generateOutputs(shots, tpl, token) {
   } catch (err) {
     console.error('GIF generation failed:', err);
   }
-  return { stripDataUrl, gifDataUrl };
+  return { stripDataUrl, printDataUrl, stripAspect, gifDataUrl };
 }
 
-function showReview({ stripDataUrl, gifDataUrl }) {
-  countdownOverlay.classList.remove('active');
-  hideProcessError();
+function showReview({ stripDataUrl, stripAspect, gifDataUrl }) {
+  layStripStickers(stripAspect);
   stripPreview.src = stripDataUrl;
   if (gifDataUrl) {
     gifPreview.src = gifDataUrl;
@@ -915,17 +1132,13 @@ function showReview({ stripDataUrl, gifDataUrl }) {
   } else {
     gifPreview.removeAttribute('src');
     gifPreview.style.display = 'none';
-    gifStatus.textContent = 'GIF unavailable — strip saved';
+    gifStatus.textContent = 'The GIF could not be made. The strip is not affected.';
   }
-  if (window.KijuFluid) window.KijuFluid.pulse(1.5, true);
-  reviewOverlay.classList.add('active');
-  fsmState = 'REVIEW';
-  startBtn.disabled = false;
-  startBtn.querySelector('span').textContent = 'New Session (Space)';
+  setState('REVIEW');
 }
 
-async function saveOutputs({ stripDataUrl, gifDataUrl }, token) {
-  saveStatus.textContent = 'Saving to PC...';
+async function saveOutputs({ printDataUrl, gifDataUrl }, token) {
+  saveStatus.textContent = 'Saving…';
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), SAVE_TIMEOUT_MS);
   try {
@@ -935,120 +1148,159 @@ async function saveOutputs({ stripDataUrl, gifDataUrl }, token) {
       signal: ctrl.signal,
       body: JSON.stringify({
         sessionId: currentSessionId || `kiju_${Date.now()}`,
-        stripDataUrl,
+        stripDataUrl: printDataUrl,
         gifBase64: gifDataUrl || ''
       })
     });
     const data = await res.json().catch(() => ({}));
     if (token !== sessionToken) return;
-    saveStatus.textContent = res.ok && data.ok && data.saved && data.saved.strip ? `Saved: ${data.saved.strip}` : 'Save failed';
+    saveStatus.textContent = res.ok && data.ok && data.saved && data.saved.strip ? 'Saved in the output folder' : 'The strip was not saved.';
+    saveStatus.title = (data.saved && data.saved.strip) || '';
   } catch (err) {
     if (token !== sessionToken) return;
-    saveStatus.textContent = err.name === 'AbortError' ? 'Save timed out' : 'Offline save error';
+    saveStatus.textContent = err.name === 'AbortError' ? 'The strip was not saved. Saving took too long.' : 'The strip was not saved. Check that the launcher window is open.';
   } finally {
     clearTimeout(timer);
   }
 }
 
 function showProcessError(message, canRetry) {
-  fsmState = 'ERROR';
-  countdownOverlay.classList.remove('active');
-  shotDecisionOverlay.classList.remove('active', 'exit-keep', 'exit-retake');
-  splashScreen.classList.remove('visible', 'fly-through');
-  appShell.classList.remove('fly-out');
+  setState('ERROR');
+  splashScreen.classList.remove('visible');
   processErrorMsg.textContent = message;
-  processRetryBtn.style.display = canRetry ? '' : 'none';
-  processErrorOverlay.dataset.retry = canRetry ? '1' : '0';
-  processErrorOverlay.classList.add('active');
-  startBtn.disabled = true;
-}
-
-function hideProcessError() {
-  processErrorOverlay.classList.remove('active');
+  processRetryBtn.hidden = !canRetry;
 }
 
 function retryDevelop() {
-  if (fsmState !== 'ERROR' || processErrorOverlay.dataset.retry !== '1') return;
+  if (fsmState !== 'ERROR' || processRetryBtn.hidden) return;
   developOutputs(sessionToken);
 }
 
 // Strip Compositor
-function buildStrip(shots, tpl) {
-  if (tpl.layout === 'picture') {
-    if (shots.length !== tpl.slotCount) throw new Error(`This template needs ${tpl.slotCount} photos`);
-    const url = StripTemplates.compose(shots, tpl).toDataURL('image/png');
-    if (!url.startsWith('data:image/png')) throw new Error('Strip image could not be encoded');
-    return url;
-  }
-  const c = document.createElement('canvas');
-  const ctx = c.getContext('2d');
+// A canvas does not wait for web fonts, so the strip lettering is loaded ahead of time.
+const stripFonts = Promise.all(['900 46px Rubik', '700 17px Rubik', '500 19px Rubik'].map(f => document.fonts.load(f))).catch(() => {});
+
+const stripDate = () => new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+
+// Centred text with letter spacing. The space after the last letter is taken off again.
+function drawSpaced(ctx, text, x, y, font, spacing) {
+  ctx.font = font;
+  ctx.letterSpacing = `${spacing}px`;
+  ctx.fillText(text, x + spacing / 2, y);
+  ctx.letterSpacing = '0px';
+}
+
+function encodeStrip(canvas) {
+  const url = canvas.toDataURL('image/png');
+  if (!url.startsWith('data:image/png')) throw new Error('Strip image could not be encoded');
+  return url;
+}
+
+// The print: always one 4 x 6 inch paper at 300 dots per inch. A 2 x 6 strip is on it twice, side by side.
+// Keychain photos lie on their side, because only then do eight of them fill the paper.
+const PNG_300_DPI = 'AAAACXBIWXMAAC4jAAAuIwF4pT92'; // pHYs chunk: 11811 dots per metre, both ways
+const PNG_START = 'data:image/png;base64,'.length + 44; // the 33 bytes of the signature and IHDR come first
+
+function encodePrint(strip) {
+  const { w, h } = StripTemplates.PAPER.sheet;
+  const paper = document.createElement('canvas');
+  paper.width = w;
+  paper.height = h;
+  const ctx = paper.getContext('2d');
   if (!ctx) throw new Error('Canvas unavailable');
-  const pad = tpl.layout === 'film' ? 56 : 36;
-  const gap = 24;
-  const footerH = 128;
-
-  if (tpl.layout === 'grid') {
-    // 2-column grid for any photo count; an odd last photo is centred on its row.
-    const cellW = 540, cellH = 405;
-    const rows = Math.ceil(shots.length / 2);
-    c.width = pad * 2 + cellW * 2 + gap;
-    c.height = pad * 2 + cellH * rows + gap * (rows - 1) + footerH;
-    ctx.fillStyle = tpl.bg;
-    ctx.fillRect(0, 0, c.width, c.height);
-
-    shots.forEach((s, i) => {
-      const col = i % 2, row = Math.floor(i / 2);
-      const lonely = shots.length % 2 === 1 && i === shots.length - 1;
-      const x = lonely ? (c.width - cellW) / 2 : pad + col * (cellW + gap);
-      drawPhotoInCell(ctx, s, x, pad + row * (cellH + gap), cellW, cellH);
-    });
-  } else {
-    const cellW = 640, cellH = 480;
-    c.width = cellW + pad * 2;
-    c.height = pad * 2 + shots.length * cellH + (shots.length - 1) * gap + footerH;
-    ctx.fillStyle = tpl.bg;
-    ctx.fillRect(0, 0, c.width, c.height);
-
-    if (tpl.layout === 'film') {
-      ctx.fillStyle = '#F5F3FF';
-      ctx.globalAlpha = 0.22;
-      for (let y = 26; y < c.height - 26; y += 44) {
-        ctx.fillRect(14, y, 22, 16);
-        ctx.fillRect(c.width - 36, y, 22, 16);
+  if (keychain) {
+    const down = strip.width, across = strip.height;
+    ctx.fillStyle = '#fff';
+    for (let x = 0; x < w; x += across) {
+      for (let y = 0; y < h; y += down) {
+        ctx.setTransform(0, 1, -1, 0, x + across, y);
+        ctx.drawImage(strip, 0, 0);
       }
-      ctx.globalAlpha = 1;
     }
-
-    shots.forEach((s, i) => {
-      drawPhotoInCell(ctx, s, pad, pad + i * (cellH + gap), cellW, cellH);
-    });
+    ctx.resetTransform(); // white lines to cut along
+    for (let x = across; x < w; x += across) ctx.fillRect(x - 2, 0, 4, h);
+    for (let y = down; y < h; y += down) ctx.fillRect(0, y - 2, w, 4);
+  } else {
+    for (let x = 0; x < w; x += strip.width) ctx.drawImage(strip, x, 0);
   }
+  const url = encodeStrip(paper);
+  return url.slice(0, PNG_START) + PNG_300_DPI + url.slice(PNG_START);
+}
+
+// Where the photos of a drawn design go, in print pixels. One or two photos repeat on a strip,
+// because alone they would be far too tall for it.
+function drawnLayout(tpl, n) {
+  const { w, h } = paperOf(tpl);
+  const grid = tpl.layout === 'grid';
+  const side = grid ? 40 : tpl.layout === 'film' ? 52 : 30;
+  const top = grid ? 40 : 30, gap = grid ? 28 : 18, footer = grid ? 180 : 146;
+  const places = grid || n > 2 ? n : n === 1 ? 3 : 4;
+  const cells = StripTemplates.fillArea({ x: side, y: top, w: w - side * 2, h: h - top - footer }, places, gap);
+  return { w, h, footer, cells: cells.map((c, i) => ({ ...c, photo: i % n })) };
+}
+
+// The photo fills the keychain to its edges.
+function paintKeychain(ctx, shot) {
+  const { w, h } = paperOf(KEYCHAIN);
+  ctx.fillStyle = 'rgba(151,125,255,0.45)';
+  ctx.fillRect(0, 0, w, h);
+  if (shot) drawPhotoInCell(ctx, shot, 0, 0, w, h);
+}
+
+// Draws a drawn design with `n` photos. photo(i) may give nothing: then the place stays tinted.
+function paintDrawn(ctx, tpl, n, photo) {
+  const { w, h, cells, footer } = drawnLayout(tpl, n);
+  ctx.fillStyle = tpl.bg;
+  ctx.fillRect(0, 0, w, h);
+
+  if (tpl.layout === 'film') {
+    ctx.fillStyle = '#F5F3FF';
+    ctx.globalAlpha = 0.22;
+    for (let y = 26; y < h - 26; y += 44) {
+      ctx.fillRect(14, y, 22, 16);
+      ctx.fillRect(w - 36, y, 22, 16);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  cells.forEach(c => {
+    const shot = photo(c.photo);
+    if (shot) { drawPhotoInCell(ctx, shot, c.x, c.y, c.w, c.h); return; }
+    ctx.globalAlpha = 0.45;
+    ctx.fillStyle = tpl.accent;
+    ctx.fillRect(c.x, c.y, c.w, c.h);
+    ctx.globalAlpha = 1;
+  });
 
   // `complete` is also true for images that failed to load; drawing those throws.
   if (tpl.overlayImg && tpl.overlayImg.complete && tpl.overlayImg.naturalWidth > 0) {
-    try { ctx.drawImage(tpl.overlayImg, 0, 0, c.width, c.height); }
+    try { ctx.drawImage(tpl.overlayImg, 0, 0, w, h); }
     catch (err) { console.warn('Overlay skipped:', err); }
   }
 
-  const footerCenterY = c.height - footerH / 2;
+  ctx.save();
+  ctx.translate(w / 2, h - footer / 2);
+  if (tpl.layout === 'grid') ctx.scale(1.25, 1.25);
   ctx.textAlign = 'center';
   ctx.fillStyle = tpl.ink;
-  ctx.font = '900 32px "Plus Jakarta Sans", "Segoe UI", sans-serif';
-  ctx.fillText('K I J U', c.width / 2, footerCenterY - 8);
-
+  drawSpaced(ctx, 'KIJU', 0, -12, '900 46px Rubik, sans-serif', 8);
   ctx.fillStyle = tpl.accent || tpl.ink;
-  ctx.font = '700 13px "JetBrains Mono", Consolas, monospace';
-  ctx.fillText('P H O T O B O O T H', c.width / 2, footerCenterY + 18);
-
+  drawSpaced(ctx, 'PHOTOBOOTH', 0, 14, '700 17px Rubik, sans-serif', 5);
   ctx.fillStyle = tpl.ink;
-  ctx.globalAlpha = 0.5;
-  ctx.font = '500 11px "JetBrains Mono", Consolas, monospace';
-  ctx.fillText(new Date().toLocaleDateString(), c.width / 2, footerCenterY + 40);
-  ctx.globalAlpha = 1;
+  ctx.globalAlpha = 0.75;
+  drawSpaced(ctx, stripDate(), 0, 42, '500 19px Rubik, sans-serif', 0.5);
+  ctx.restore();
+}
 
-  const url = c.toDataURL('image/png');
-  if (!url.startsWith('data:image/png')) throw new Error('Strip image could not be encoded');
-  return url;
+function composeStrip(shots, tpl) {
+  if (tpl.layout === 'picture') return StripTemplates.compose(shots, tpl);
+  const c = document.createElement('canvas');
+  const ctx = c.getContext('2d');
+  if (!ctx) throw new Error('Canvas unavailable');
+  ({ w: c.width, h: c.height } = paperOf(tpl));
+  if (tpl === KEYCHAIN) paintKeychain(ctx, shots[0]);
+  else paintDrawn(ctx, tpl, shots.length, i => shots[i]);
+  return c;
 }
 
 function buildGifInWorker(shots) {
@@ -1112,24 +1364,37 @@ function resetSession() {
     return;
   }
   if (fsmState === 'SPLASH' || fsmState === 'COUNTDOWN' || fsmState === 'PROCESSING') return;
+  if (restyleSaveTimer) saveStripNow(); // a change made just before this still gets saved
   sessionToken++; // invalidate any in-flight save/develop work from the previous session
-  fsmState = 'IDLE';
   capturedCanvases = [];
-  hideProcessError();
-  countdownOverlay.classList.remove('active');
-  reviewOverlay.classList.remove('active');
-  startBtn.disabled = false;
-  startBtn.querySelector('span').textContent = 'Start Photo Session (Space)';
-  if (window.KijuFluid) window.KijuFluid.pulse(1.0, false);
-  renderThumbSlots();
+  setState('IDLE');
+  updateSelectorsUI();
+}
+
+// The keys that change a setting. They work before a session and between its photos.
+function settingKey(e) {
+  if (e.code === 'ArrowRight') cycleFilter(1);
+  else if (e.code === 'ArrowLeft') cycleFilter(-1);
+  else if (e.code === 'ArrowDown') cycleTemplate(1);
+  else if (e.code === 'ArrowUp') cycleTemplate(-1);
+  else if (e.key === 'm' || e.key === 'M') toggleMirror();
 }
 
 window.addEventListener('keydown', (e) => {
+  // Leave browser shortcuts alone: Ctrl+R must reload, not retake.
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (stickerKey(e)) { e.preventDefault(); return; }
+
   if (['Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Backspace'].includes(e.code)) {
     e.preventDefault();
   }
 
-  // Manual Cinematic Shot Decision controls
+  // A key held down counts once, so holding Space cannot keep one photo after another.
+  if (e.repeat && !e.code.startsWith('Arrow')) return;
+
+  // Enter presses the button that has the focus, for example a sticker.
+  if (e.code === 'Enter' && document.activeElement.tagName === 'BUTTON') return;
+
   if (fsmState === 'SHOT_DECISION') {
     if (e.code === 'Space' || e.code === 'Enter') {
       resolveShotDecision('keep');
@@ -1137,6 +1402,8 @@ window.addEventListener('keydown', (e) => {
       resolveShotDecision('retake');
     } else if (e.code === 'Escape') {
       resolveShotDecision('cancel');
+    } else {
+      settingKey(e);
     }
     return;
   }
@@ -1151,26 +1418,31 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Space') { startSession(); return; }
   if (e.key === 'r' || e.key === 'R' || e.code === 'Escape') { resetSession(); return; }
 
+  if (e.key === 't' || e.key === 'T') { toggleTheme(); return; }
+
   // Review screen: change the strip template of the finished strip
   if (fsmState === 'REVIEW') {
     if (e.code === 'ArrowDown' || e.code === 'ArrowRight') cycleTemplate(1);
     else if (e.code === 'ArrowUp' || e.code === 'ArrowLeft') cycleTemplate(-1);
     return;
   }
+  if (fsmState === 'COUNTDOWN') { settingKey(e); return; }
   if (fsmState !== 'IDLE') return;
 
-  if (e.key === '3') setShotCount(3);
-  else if (e.key === '4') setShotCount(4);
-  else if (e.key === '5') setShotCount(5);
-  else if (e.code === 'ArrowRight') cycleFilter(1);
-  else if (e.code === 'ArrowLeft') cycleFilter(-1);
-  else if (e.code === 'ArrowDown') cycleTemplate(1);
-  else if (e.code === 'ArrowUp') cycleTemplate(-1);
-  else if (e.key === 'm' || e.key === 'M') { mirror = !mirror; }
+  if (/^[1-9]$/.test(e.key)) setShotCount(Number(e.key));
+  else if (e.key === '+' || e.key === '=') setShotCount(shotCount + 1);
+  else if (e.key === '-') setShotCount(shotCount - 1);
+  else if (e.key === 'k' || e.key === 'K') setKeychain(!keychain);
   else if (e.key === 'c' || e.key === 'C') { toggleCameraSource(); }
+  else settingKey(e);
 });
 
+buildLamps();
+buildTray();
+applyTheme(currentTheme());
 updateSelectorsUI();
+syncActions();
+stripFonts.then(drawTemplatePreview);
 loadCustomOverlays().then(loadPictureTemplates);
 connectPhoneWS();
 requestAnimationFrame(renderLoop);

@@ -75,8 +75,17 @@ function run(cmd, args, opts = {}) {
   });
 }
 
-// Windows 10+ and macOS/Linux ship `tar`, which reads zip files. PowerShell is the Windows fallback.
+// `tar` reads zip files on Windows 10+ and macOS, but not on most Linux systems.
 async function extractZip(zipPath, destDir) {
+  if (process.platform === 'linux') {
+    const tools = [['unzip', ['-q', zipPath, '-d', destDir]], ['bsdtar', ['-xf', zipPath, '-C', destDir]], ['python3', ['-m', 'zipfile', '-e', zipPath, destDir]]];
+    for (const [cmd, args] of tools) {
+      try { await run(cmd, args); break; } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    }
+    if (!fs.existsSync(adbExeIn(destDir))) throw new Error('Install `unzip` to unpack the USB phone tool.');
+    fs.chmodSync(adbExeIn(destDir), 0o755); // python3 does not keep this
+    return;
+  }
   try {
     await run('tar', ['-xf', zipPath, '-C', destDir]);
   } catch (err) {
