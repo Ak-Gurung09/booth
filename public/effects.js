@@ -145,6 +145,21 @@ const Effects = (() => {
 
   // ---------------- Ink bars ----------------
   let bars = null;
+  const BARS = [0.308, 0.669]; // centre of each bar
+  const BAR_WIDTH = 0.052;
+
+  // The panels stand side by side. In an upright picture they lie on top of each other, because
+  // three panels beside each other would be too narrow for a face.
+  const stacked = (w, h) => w / h < 0.8;
+
+  // Where the three panels go. Each one reaches under its bar, and the outer two also past the edge
+  // of the picture, so that whoever stands in the middle of the camera is in the middle of each panel.
+  function panels(w, h) {
+    const [a, b] = BARS, half = BAR_WIDTH / 2;
+    return [[-half, a], [a, b], [b, 1 + half]].map(([from, to]) => (stacked(w, h)
+      ? { x: 0, y: from * h, w, h: (to - from) * h }
+      : { x: from * w, y: 0, w: (to - from) * w, h }));
+  }
 
   // Two rough brush strokes that cut the picture into three panels. Drawn once per picture size.
   function inkBars(w, h) {
@@ -153,6 +168,10 @@ const Effects = (() => {
     bars.width = w;
     bars.height = h;
     const ctx = bars.getContext('2d');
+    if (stacked(w, h)) {
+      ctx.transform(0, 1, 1, 0, 0, 0); // drawn upright, turned to lie down
+      [w, h] = [h, w];
+    }
     let seed = 7;
     const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
     // A long upright sliver with pointed ends and a slight wobble.
@@ -165,8 +184,8 @@ const Effects = (() => {
       ctx.quadraticCurveTo(x - thick + wobble(), my, x + wobble(), y0);
       ctx.fill();
     };
-    const wide = w * 0.052;
-    [0.308, 0.669].forEach(centre => {
+    const wide = w * BAR_WIDTH;
+    BARS.forEach(centre => {
       const x = w * centre;
       ctx.fillStyle = '#050505';
       ctx.beginPath();
@@ -598,7 +617,7 @@ const Effects = (() => {
 
   // ---------------- List ----------------
   const LIST = [
-    { name: 'Three Panels', draw: (ctx) => ctx.drawImage(inkBars(ctx.canvas.width, ctx.canvas.height), 0, 0) },
+    { name: 'Three Panels', panels: true, draw: (ctx) => ctx.drawImage(inkBars(ctx.canvas.width, ctx.canvas.height), 0, 0) },
     { name: 'Comet Mask', face: comet },
     { name: 'Puppy', face: dog },
     { name: 'Kitty', face: cat },
@@ -650,5 +669,5 @@ const Effects = (() => {
     if (hint) showHint(ctx, hint);
   }
 
-  return { LIST, files, load, apply, get state() { return state; } };
+  return { LIST, files, load, apply, panels, get state() { return state; } };
 })();

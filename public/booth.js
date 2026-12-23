@@ -38,6 +38,7 @@ const processRetryBtn = document.getElementById('processRetryBtn');
 
 // ---- Timing / connection configuration ----
 const SHUTTER_INTERVAL_MS = 5000;      // gap before every shutter click (first shot, next shot, retake)
+const POSE_INTERVAL_MS = 3000;         // Three Panels: gap before its second and third pose
 const COUNTDOWN_TICK_MS = 1000;        // one visible countdown number per second
 const PROCESSING_TIMEOUT_MS = 30000;   // hard cap for making the strip and GIF
 const GIF_TIMEOUT_MS = 20000;          // GIF encoder cap (strip is still shown if the GIF fails)
@@ -204,6 +205,7 @@ let peekTimer = null;
 // the little strip for a moment (Curtain call hides it while guests pose).
 function adjusted() {
   if (fsmState === 'IDLE' || !canAdjust()) return;
+  poses = [];
   if (restartCountdown) restartCountdown();
   document.body.dataset.peek = 'true';
   clearTimeout(peekTimer);
@@ -553,6 +555,32 @@ function drawCroppedVideo(ctx, video, destW, destH, applyMirror, filterCss) {
   ctx.restore();
 }
 
+// Three Panels takes a picture for each panel, one after another. These are the ones taken so far.
+let poses = [];
+const POSES = 3;
+
+// Draws the camera picture with the chosen filter, on the screen (live) or into a photo.
+function drawPicture(ctx, live) {
+  const filter = FILTERS[filterIndex];
+  const { width, height } = ctx.canvas;
+  if (filter.panels) {
+    Effects.panels(width, height).forEach((p, i) => {
+      if (poses[i]) { ctx.drawImage(poses[i], p.x, p.y, p.w, p.h); return; }
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      drawCroppedVideo(ctx, activeSource(), p.w, p.h, mirror, filter.css);
+      if (live && fsmState === 'COUNTDOWN' && i > poses.length) { // its turn comes later
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+        ctx.fillRect(0, 0, p.w, p.h);
+      }
+      ctx.restore();
+    });
+  } else {
+    drawCroppedVideo(ctx, activeSource(), width, height, mirror, filter.css);
+  }
+  Effects.apply(ctx, filter, live);
+}
+
 let drawnFrame = null; // the camera frame a face filter was last drawn on
 
 function renderLoop() {
@@ -575,8 +603,7 @@ function renderLoop() {
   const seen = FILTERS[filterIndex].face && Effects.state === 'ready' && frame === drawnFrame;
   if (cameraReady && isSourceReady() && !seen) {
     drawnFrame = frame;
-    drawCroppedVideo(pCtx, activeSource(), previewCanvas.width, previewCanvas.height, mirror, FILTERS[filterIndex].css);
-    if (fsmState !== 'REVIEW') Effects.apply(pCtx, FILTERS[filterIndex], true); // there the strip covers the picture
+    if (fsmState !== 'REVIEW') drawPicture(pCtx, true); // there the strip covers the picture
     if (canAdjust() && performance.now() - previewDrawnAt > PREVIEW_REFRESH_MS) drawTemplatePreview();
   }
   requestAnimationFrame(renderLoop);
@@ -937,18 +964,21 @@ function assertSession(token) {
   if (token !== sessionToken) throw new SessionAborted();
 }
 
-// Drift-free countdown: the shutter fires exactly durationMs after the countdown starts,
+// Drift-free countdown for photo `i`: the shutter fires exactly durationMs after the countdown starts,
 // with one visible number per COUNTDOWN_TICK_MS (5, 4, 3, 2, 1 for 5000 ms).
 // It starts again when a guest changes something, and waits for the face tracker to load.
-async function runCountdown(durationMs, label, token) {
+async function runCountdown(i, token) {
   setState('COUNTDOWN');
-  const ticks = Math.ceil(durationMs / COUNTDOWN_TICK_MS);
+  const duration = () => (poses.length ? POSE_INTERVAL_MS : SHUTTER_INTERVAL_MS);
+  const label = () => (FILTERS[filterIndex].panels ? `Photo ${i + 1}, pose ${poses.length + 1}` : `Photo ${i + 1} of ${photoCount()}`);
+  let durationMs = duration();
+  let ticks = Math.ceil(durationMs / COUNTDOWN_TICK_MS);
   let start = performance.now();
   let quiet = false;
   try {
     for (let n = ticks; n >= 1; n--) {
       assertSession(token);
-      showCountdownTick(n, label);
+      showCountdownTick(n, label());
       if (!quiet) playBeep(520, 0.08);
       quiet = false;
       const target = Math.min(start + (ticks - n + 1) * COUNTDOWN_TICK_MS, start + durationMs);
@@ -958,6 +988,8 @@ async function runCountdown(durationMs, label, token) {
       });
       if (changed || (FILTERS[filterIndex].face && Effects.state === 'loading')) {
         start = performance.now();
+        durationMs = duration();
+        ticks = Math.ceil(durationMs / COUNTDOWN_TICK_MS);
         n = ticks + 1;
         quiet = true;
       }
@@ -982,16 +1014,36 @@ async function waitForCamera(token) {
   }
 }
 
+function shotSize(index) {
+  const a = shotAspect(index);
+  const width = Math.round(Math.sqrt(SHOT_PIXELS * a));
+  return { width, height: Math.round(width / a) };
+}
+
+// Keeps the camera picture for the next panel of photo `index`.
+function capturePose(index) {
+  const { width, height } = shotSize(index);
+  const panel = Effects.panels(width, height)[poses.length];
+  const pose = document.createElement('canvas');
+  pose.width = Math.round(panel.w);
+  pose.height = Math.round(panel.h);
+  drawCroppedVideo(pose.getContext('2d'), activeSource(), pose.width, pose.height, mirror, FILTERS[filterIndex].css);
+  poses.push(pose);
+}
+
+function clickShutter() {
+  playBeep(1020, 0.11);
+  flashOverlay.classList.add('flash');
+  setTimeout(() => flashOverlay.classList.remove('flash'), 75);
+}
+
 function captureShot(index) {
   if (!isSourceReady()) throw new Error('The camera has no picture right now.');
-  const a = shotAspect(index);
-  const shot = document.createElement('canvas');
-  shot.width = Math.round(Math.sqrt(SHOT_PIXELS * a));
-  shot.height = Math.round(shot.width / a);
+  const shot = Object.assign(document.createElement('canvas'), shotSize(index));
   const sCtx = shot.getContext('2d');
   if (!sCtx) throw new Error('Could not prepare the photo canvas.');
-  drawCroppedVideo(sCtx, activeSource(), shot.width, shot.height, mirror, FILTERS[filterIndex].css);
-  Effects.apply(sCtx, FILTERS[filterIndex], false);
+  drawPicture(sCtx, false);
+  poses = [];
   const previewUrl = shot.toDataURL('image/jpeg', 0.88);
   if (!previewUrl.startsWith('data:image/')) throw new Error('Could not read the camera frame.');
   return { shot, previewUrl };
@@ -1007,6 +1059,7 @@ async function startSession() {
   const token = ++sessionToken;
   currentSessionId = '';
   capturedCanvases = [];
+  poses = [];
 
   try {
     await runCaptureSequence(token);
@@ -1028,20 +1081,26 @@ async function runCaptureSequence(token) {
   splashScreen.classList.remove('visible');
   assertSession(token);
 
-  await runCountdown(SHUTTER_INTERVAL_MS, `Photo 1 of ${photoCount()}`, token);
+  await runCountdown(0, token);
 
   let i = 0;
   while (i < photoCount()) {
     // Camera dropped during the countdown? Wait for it, then give the full interval again.
     if (!(cameraReady && isSourceReady())) {
       await waitForCamera(token);
-      await runCountdown(SHUTTER_INTERVAL_MS, `Photo ${i + 1} of ${photoCount()}`, token);
+      await runCountdown(i, token);
     }
 
+    if (FILTERS[filterIndex].panels) {
+      capturePose(i);
+      if (poses.length < POSES) {
+        clickShutter();
+        await runCountdown(i, token);
+        continue;
+      }
+    }
     const { shot, previewUrl } = captureShot(i);
-    playBeep(1020, 0.11);
-    flashOverlay.classList.add('flash');
-    setTimeout(() => flashOverlay.classList.remove('flash'), 75);
+    clickShutter();
 
     pendingShot = shot;
     const decision = await waitForShotDecision(previewUrl, i + 1, photoCount());
@@ -1055,7 +1114,7 @@ async function runCaptureSequence(token) {
     }
 
     if (decision === 'retake') {
-      await runCountdown(SHUTTER_INTERVAL_MS, `Photo ${i + 1} of ${photoCount()}`, token);
+      await runCountdown(i, token);
       continue;
     }
 
@@ -1064,7 +1123,7 @@ async function runCaptureSequence(token) {
     i++;
 
     if (i < photoCount()) {
-      await runCountdown(SHUTTER_INTERVAL_MS, `Photo ${i + 1} of ${photoCount()}`, token);
+      await runCountdown(i, token);
     }
   }
 }
